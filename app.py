@@ -59,8 +59,14 @@ if not st.session_state.get("entrado"):
 # así no le pedimos los datos a Yahoo cada vez que se recarga la página.
 @st.cache_data(ttl=300)
 def descargar_historial(ticker):
-    """Precios diarios del último año de un ticker."""
-    return yf.Ticker(ticker).history(period="1y")
+    """Precios diarios de los últimos 2 años de un ticker.
+    Pedimos 2 años (y no 1) porque la media de 200 días necesita
+    200 días de bolsa anteriores para poder calcularse."""
+    return yf.Ticker(ticker).history(period="2y")
+
+
+# Un año tiene unos 252 días de bolsa (no cuenta fines de semana ni festivos).
+DIAS_DE_BOLSA_EN_UN_ANO = 252
 
 
 def cambio_porcentual(precio_nuevo, precio_viejo):
@@ -69,9 +75,10 @@ def cambio_porcentual(precio_nuevo, precio_viejo):
 
 def calcular_datos(ticker, historial):
     """Saca de los precios diarios los números que queremos mostrar."""
-    cierres = historial["Close"]
+    ultimo_ano = historial.tail(DIAS_DE_BOLSA_EN_UN_ANO)  # solo el último año
+    cierres = ultimo_ano["Close"]
     precio = cierres.iloc[-1]          # último precio
-    maximo_52_semanas = historial["High"].max()
+    maximo_52_semanas = ultimo_ano["High"].max()
     return {
         "Ticker": ticker,
         "Precio": precio,
@@ -95,6 +102,7 @@ if not tickers:
     st.stop()
 
 filas = []
+historiales = {}  # guardamos los precios de cada ticker para las gráficas
 for ticker in tickers:
     try:
         historial = descargar_historial(ticker)
@@ -105,6 +113,7 @@ for ticker in tickers:
         st.warning(f"No encontré datos suficientes para {ticker}. ¿Está bien escrito?")
         continue
     filas.append(calcular_datos(ticker, historial))
+    historiales[ticker] = historial
 
 if filas:
     tabla = pd.DataFrame(filas)
@@ -113,6 +122,8 @@ if filas:
         tabla,
         hide_index=True,
         column_config={
+            # pinned=True: la columna Ticker se queda fija al deslizar la tabla
+            "Ticker": st.column_config.TextColumn(pinned=True),
             "Precio": st.column_config.NumberColumn(format="$%.2f"),
             "Máx. 52 sem.": st.column_config.NumberColumn(format="$%.2f"),
             "Día %": st.column_config.NumberColumn(format="%+.2f %%"),
@@ -123,3 +134,26 @@ if filas:
     )
     st.caption("Datos de Yahoo Finance (pueden tener unos minutos de retraso). "
                "Se actualizan cada 5 minutos al recargar la página.")
+
+
+# ---------- Gráficas ----------
+
+if historiales:
+    st.subheader("Gráficas (último año)")
+    # st.tabs crea una pestaña por ticker; tocas una para ver su gráfica.
+    pestanas = st.tabs(list(historiales.keys()))
+    for pestana, (ticker, historial) in zip(pestanas, historiales.items()):
+        with pestana:
+            cierres = historial["Close"]
+            grafica = pd.DataFrame({
+                "Precio": cierres,
+                # rolling(50).mean() = promedio de los últimos 50 cierres, día a día
+                "Media 50 días": cierres.rolling(50).mean(),
+                "Media 200 días": cierres.rolling(200).mean(),
+            })
+            grafica = grafica.tail(DIAS_DE_BOLSA_EN_UN_ANO)  # mostrar solo el último año
+            st.line_chart(
+                grafica,
+                y=["Precio", "Media 50 días", "Media 200 días"],
+                color=["#4c9be8", "#f5a623", "#e5484d"],  # azul, naranja, rojo
+            )
