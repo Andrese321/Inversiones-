@@ -1,0 +1,5 @@
+# Archivos con secretos: nunca se suben a GitHub.
+password.txt
+webhook.txt
+# Archivos que genera Python solo.
+__pycache__/

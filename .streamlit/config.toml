@@ -1,0 +1,4 @@
+# Configuración de Streamlit.
+[browser]
+# No mandar estadísticas de uso a Streamlit.
+gatherUsageStats = false
