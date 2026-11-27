@@ -6,3 +6,6 @@ __pycache__/
 
 # Carpeta temporal que usa pip al instalar.
 tmp/
+
+# Datos personales que se crean en el servidor.
+compras.csv
