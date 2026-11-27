@@ -3,3 +3,6 @@ password.txt
 webhook.txt
 # Archivos que genera Python solo.
 __pycache__/
+
+# Carpeta temporal que usa pip al instalar.
+tmp/
