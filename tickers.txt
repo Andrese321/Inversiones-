@@ -1,0 +1,6 @@
+# Mis tickers: uno por línea. Las líneas que empiezan con # se ignoran.
+# Son solo ejemplos para empezar, no recomendaciones de compra.
+VOO
+QQQ
+AAPL
+MSFT
