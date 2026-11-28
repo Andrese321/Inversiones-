@@ -13,3 +13,4 @@ movimientos.csv
 webhook*.txt
 avisos_enviados.json
 avisos.log
+bot_token.txt

@@ -35,6 +35,11 @@ def leer_tickers():
 
 # ---------- Cálculos de precios ----------
 
+def n_acciones(cantidad):
+    """'1 acción', '2 acciones', '0.5 acciones'"""
+    return f"{cantidad:g} acción" if cantidad == 1 else f"{cantidad:g} acciones"
+
+
 def cambio_porcentual(precio_nuevo, precio_viejo):
     return (precio_nuevo - precio_viejo) / precio_viejo * 100
 
@@ -107,3 +112,58 @@ def calcular_cartera(movimientos):
     if not tabla.empty:
         tabla["Precio promedio"] = tabla["Invertido"] / tabla["Acciones"].where(tabla["Acciones"] > 0)
     return tabla, problemas
+
+
+def guardar_movimientos(movimientos):
+    """Guarda la tabla de movimientos en movimientos.csv."""
+    movimientos[COLUMNAS_MOVIMIENTOS].to_csv(ARCHIVO_MOVIMIENTOS, index=False)
+
+
+def agregar_movimiento(tipo, ticker, cantidad, precio, comision, fecha):
+    """Revisa que el movimiento tenga sentido y lo guarda en movimientos.csv.
+    La usan la página y el bot, para que las reglas sean las mismas.
+    Devuelve un mensaje de error, o None si se guardó bien."""
+    ticker = ticker.strip().upper()
+    if not ticker or cantidad <= 0 or precio <= 0:
+        return "Rellena el ticker, la cantidad y el precio (mayores que 0)."
+    if comision < 0:
+        return "La comisión no puede ser negativa."
+    movimientos = leer_movimientos()
+    if tipo == "Venta":
+        # Cuántas acciones de ese ticker tienes ahora (para no vender de más)
+        cartera, _ = calcular_cartera(movimientos)
+        fila = cartera[cartera["Ticker"] == ticker] if not cartera.empty else cartera
+        tienes = fila["Acciones"].sum() if not fila.empty else 0
+        if cantidad > tienes + 1e-9:
+            return f"No puedes vender {cantidad:g} acciones de {ticker}: solo tienes {tienes:g}."
+    # Añadir una fila nueva al final de la tabla y guardar el archivo.
+    movimientos.loc[len(movimientos)] = [tipo, ticker, cantidad, precio, comision, str(fecha)]
+    guardar_movimientos(movimientos)
+    return None
+
+
+# ---------- Cambiar la lista de tickers ----------
+
+def agregar_ticker(ticker):
+    """Añade un ticker al final de tickers.txt. Devuelve False si ya estaba."""
+    ticker = ticker.strip().upper()
+    if ticker in leer_tickers():
+        return False
+    texto = leer_archivo("tickers.txt") or ""
+    if texto and not texto.endswith("\n"):
+        texto += "\n"
+    with open("tickers.txt", "w", encoding="utf-8") as archivo:
+        archivo.write(texto + ticker + "\n")
+    return True
+
+
+def quitar_ticker(ticker):
+    """Quita un ticker de tickers.txt (deja los comentarios). Devuelve False si no estaba."""
+    ticker = ticker.strip().upper()
+    if ticker not in leer_tickers():
+        return False
+    lineas = (leer_archivo("tickers.txt") or "").splitlines()
+    lineas = [linea for linea in lineas if linea.strip().upper() != ticker]
+    with open("tickers.txt", "w", encoding="utf-8") as archivo:
+        archivo.write("\n".join(lineas) + "\n")
+    return True

@@ -11,8 +11,9 @@ import yfinance as yf
 from comun import (
     COLUMNAS_MOVIMIENTOS,
     DIAS_DE_BOLSA_EN_UN_ANO,
-    ARCHIVO_MOVIMIENTOS,
+    agregar_movimiento,
     calcular_cartera,
+    guardar_movimientos,
     calcular_datos,
     leer_archivo,
     leer_movimientos,
@@ -142,11 +143,6 @@ if historiales:
 
 # ---------- Mis compras y ventas ----------
 
-def guardar_movimientos(movimientos):
-    """Guarda la tabla de movimientos en movimientos.csv."""
-    movimientos[COLUMNAS_MOVIMIENTOS].to_csv(ARCHIVO_MOVIMIENTOS, index=False)
-
-
 st.header("💼 Mis compras y ventas")
 movimientos = leer_movimientos()
 
@@ -161,22 +157,13 @@ with st.form("nuevo_movimiento", clear_on_submit=True):
                                min_value=0.0, step=1.0, format="%.2f")
     fecha = st.date_input("Fecha", format="DD/MM/YYYY")
     if st.form_submit_button("Guardar"):
-        ticker_mov = ticker_mov.strip().upper()
-        # Cuántas acciones de ese ticker tienes ahora (para no vender de más)
-        cartera_actual, _ = calcular_cartera(movimientos)
-        fila = cartera_actual[cartera_actual["Ticker"] == ticker_mov] if not cartera_actual.empty else cartera_actual
-        acciones_que_tienes = fila["Acciones"].sum() if not fila.empty else 0
-
-        if not ticker_mov or cantidad <= 0 or precio_mov <= 0:
-            st.error("Rellena el ticker, la cantidad y el precio.")
-        elif tipo == "Venta" and cantidad > acciones_que_tienes + 1e-9:
-            st.error(f"No puedes vender {cantidad:g} acciones de {ticker_mov}: "
-                     f"solo tienes {acciones_que_tienes:g}.")
+        # agregar_movimiento (en comun.py) revisa los datos y guarda en movimientos.csv
+        error = agregar_movimiento(tipo, ticker_mov, cantidad, precio_mov, comision, fecha)
+        if error:
+            st.error(error)
         else:
-            # Añadir una fila nueva al final de la tabla y guardar el archivo.
-            movimientos.loc[len(movimientos)] = [tipo, ticker_mov, cantidad, precio_mov, comision, str(fecha)]
-            guardar_movimientos(movimientos)
-            st.success(f"{tipo} de {ticker_mov} guardada.")
+            st.success(f"{tipo} de {ticker_mov.strip().upper()} guardada.")
+            movimientos = leer_movimientos()  # volver a leer, ya con el movimiento nuevo
 
 if movimientos.empty:
     st.info("Todavía no has registrado movimientos. Puedes probar con una compra de mentira "

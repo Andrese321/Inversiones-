@@ -2,7 +2,8 @@
 # Punto de entrada del programa. Pterodactyl ejecuta este archivo.
 # Paso 1: instala las librerías de requirements.txt.
 # Paso 2: arranca los avisos de Discord en segundo plano (avisos.py).
-# Paso 3: arranca la página web de Streamlit (app.py) en el puerto 25712.
+# Paso 3: arranca el bot de Discord en segundo plano (bot.py).
+# Paso 4: arranca la página web de Streamlit (app.py) en el puerto 25712.
 
 import os
 import subprocess
@@ -40,7 +41,18 @@ import avisos
 hilo_avisos = threading.Thread(target=avisos.revisar_para_siempre, daemon=True)
 hilo_avisos.start()
 
-# --- Paso 3: arrancar la página web ---
+# --- Paso 3: bot de Discord en segundo plano ---
+# Otro "trabajador" más. Si falta bot_token.txt, el bot no arranca, pero lo demás sí.
+# Si algo falla al cargar el bot, la página y los avisos siguen funcionando igual.
+try:
+    import bot
+
+    hilo_bot = threading.Thread(target=bot.iniciar_bot, daemon=True)
+    hilo_bot.start()
+except Exception as error:
+    print(f"No pude iniciar el bot de Discord: {error}")
+
+# --- Paso 4: arrancar la página web ---
 print(f"Iniciando la página web en el puerto {PUERTO}...")
 
 # Esto equivale a escribir en la terminal:

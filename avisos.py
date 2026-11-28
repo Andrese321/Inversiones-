@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 import requests
 import yfinance as yf
 
-from comun import calcular_cartera, calcular_datos, cambio_porcentual, leer_archivo, leer_movimientos, leer_tickers
+from comun import (calcular_cartera, calcular_datos, cambio_porcentual, leer_archivo, leer_movimientos,
+                   leer_tickers, n_acciones)
 
 # ---------- Ajustes (puedes cambiar estos números) ----------
 
@@ -61,19 +62,23 @@ def recortar_registro():
 
 # ---------- Mandar mensajes a Discord ----------
 
+def partir_en_trozos(texto, maximo=1900):
+    """Discord acepta como máximo 2000 letras por mensaje: si es más largo, lo partimos por líneas."""
+    trozos = [""]
+    for linea in texto.splitlines():
+        if len(trozos[-1]) + len(linea) > maximo:
+            trozos.append("")
+        trozos[-1] += linea + "\n"
+    return [trozo for trozo in trozos if trozo.strip()]
+
+
 def mandar_a_discord(archivo_webhook, texto):
     """Manda un mensaje al canal cuyo webhook está guardado en archivo_webhook."""
     url = (leer_archivo(archivo_webhook) or "").strip()
     if not url:
         registrar(f"Falta el archivo {archivo_webhook}: no mando el mensaje.")
         return
-    # Discord acepta como máximo 2000 letras por mensaje: si es más largo, lo partimos.
-    trozos = [""]
-    for linea in texto.splitlines():
-        if len(trozos[-1]) + len(linea) > 1900:
-            trozos.append("")
-        trozos[-1] += linea + "\n"
-    for trozo in trozos:
+    for trozo in partir_en_trozos(texto):
         respuesta = requests.post(url, json={"content": trozo, "username": "Mis inversiones"}, timeout=20)
         if respuesta.status_code >= 300:
             registrar(f"Discord respondió {respuesta.status_code}: {respuesta.text[:200]}")
@@ -180,6 +185,8 @@ def frase_tendencia(historial):
 # ---------- Avisos al momento ----------
 
 def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
+    """Manda los avisos de ±2 % / ±4 % que toquen. Devuelve cuántos mandó."""
+    enviados = 0
     for ticker, historial in historiales.items():
         # Solo avisar de lo que pasa HOY (no, por ejemplo, un sábado sobre el viernes).
         if fecha_del_ultimo_dato(historial) != hoy:
@@ -218,7 +225,7 @@ def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
         ]
         if ticker in mis_acciones:
             acciones = mis_acciones[ticker]
-            lineas.append(f"• **Tu posición:** tienes {acciones:g} acciones. Hoy "
+            lineas.append(f"• **Tu posición:** tienes {n_acciones(acciones)}. Hoy "
                           f"{'ganan' if diferencia >= 0 else 'pierden'} {monto(acciones * diferencia)} "
                           f"y ahora valen ${acciones * precio:,.2f}")
         lineas.append(f"-# Aviso una vez al pasar el {NIVELES_DE_AVISO[0]} % y otra si llega al "
@@ -227,6 +234,8 @@ def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
         canal = WEBHOOK_MIS_ACCIONES if ticker in mis_acciones else WEBHOOK_ACCIONES
         mandar_a_discord(canal, "\n".join(lineas))
         registrar(f"Aviso enviado: {ticker} {cambio:+.2f} %")
+        enviados += 1
+    return enviados
 
 
 # ---------- Señales para el resumen diario ----------
@@ -266,9 +275,9 @@ def buscar_senales(historial):
     return senales
 
 
-def bloque_de_senales(senales):
+def bloque_de_senales(senales, titulo="Señales de hoy"):
     """Las líneas de 'Señales de hoy' para el final de un resumen."""
-    lineas = ["", "**Señales de hoy**"]
+    lineas = ["", f"**{titulo}**"]
     lineas += senales or ["Sin señales especiales hoy."]
     lineas.append("-# Las señales ayudan a entender qué pasó; no predicen lo que va a pasar.")
     return lineas
@@ -285,49 +294,63 @@ def toca_resumen(memoria, ahora):
     return memoria["ultimo_resumen"] != ahora.date().isoformat()
 
 
-def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
-    # --- Resumen del mercado: toda tu lista de tickers.txt ---
-    lineas = [f"📊 **Resumen del mercado — {fecha_bonita(hoy)}**",
-              "La bolsa de EE. UU. ya cerró. Así terminó el día para tu lista de tickers:"]
+def lineas_de_ticker(ticker, historial):
+    """Las líneas que describen un ticker (se usan en el resumen y en el comando /precio)."""
+    d = calcular_datos(ticker, historial)
+    diferencia = d["Precio"] - historial["Close"].iloc[-2]
+    lineas = [
+        f"**{ticker}** — ${d['Precio']:,.2f}",
+        f"• Último día: {color(d['Día %'])} {'subió' if d['Día %'] >= 0 else 'bajó'} {abs(d['Día %']):.2f} % "
+        f"({dinero(diferencia)} por acción)",
+        f"• Última semana: {color(d['Semana %'])} {d['Semana %']:+.2f} % · "
+        f"Último año: {color(d['Año %'])} {d['Año %']:+.2f} %",
+        f"• {frase_maximo(d)}",
+    ]
+    tendencia = frase_tendencia(historial)
+    if tendencia:
+        lineas.append(f"• {tendencia}")
+    return lineas
+
+
+def mis_acciones_de(cartera):
+    """De la tabla de la cartera, saca {ticker: acciones} solo de lo que todavía tienes."""
+    if cartera.empty:
+        return {}
+    con_acciones = cartera[cartera["Acciones"] > 0]
+    return dict(zip(con_acciones["Ticker"], con_acciones["Acciones"]))
+
+
+def texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado):
+    """El resumen de tu lista de tickers. 'encabezado' son las primeras líneas (título)."""
+    lineas = list(encabezado)
     senales_mercado = []
     cuantos, cuantos_suben = 0, 0
     for ticker in tickers_lista:
         if ticker not in historiales:
-            lineas += ["", f"**{ticker}**: no pude conseguir su precio hoy."]
+            lineas += ["", f"**{ticker}**: no pude conseguir su precio."]
             continue
         historial = historiales[ticker]
-        d = calcular_datos(ticker, historial)
-        diferencia = d["Precio"] - historial["Close"].iloc[-2]
         cuantos += 1
-        cuantos_suben += d["Día %"] > 0
-        lineas += [
-            "",
-            f"**{ticker}** — ${d['Precio']:,.2f}",
-            f"• Hoy: {color(d['Día %'])} {'subió' if d['Día %'] >= 0 else 'bajó'} {abs(d['Día %']):.2f} % "
-            f"({dinero(diferencia)} por acción)",
-            f"• Última semana: {color(d['Semana %'])} {d['Semana %']:+.2f} % · "
-            f"Último año: {color(d['Año %'])} {d['Año %']:+.2f} %",
-            f"• {frase_maximo(d)}",
-        ]
-        tendencia = frase_tendencia(historial)
-        if tendencia:
-            lineas.append(f"• {tendencia}")
+        cuantos_suben += calcular_datos(ticker, historial)["Día %"] > 0
+        lineas += [""] + lineas_de_ticker(ticker, historial)
         if ticker not in mis_acciones:  # las señales de lo tuyo van en el resumen de tu cartera
             senales_mercado += [f"• **{ticker}** {s}" for s in buscar_senales(historial)]
     if cuantos:
-        lineas += ["", f"En total, **{cuantos_suben} de {cuantos}** subieron hoy."]
+        lineas += ["", f"En total, **{cuantos_suben} de {cuantos}** subieron en el último día de bolsa."]
     lineas += bloque_de_senales(senales_mercado)
-    mandar_a_discord(WEBHOOK_ACCIONES, "\n".join(lineas))
+    return "\n".join(lineas)
 
-    # --- Resumen de tu cartera: solo si tienes acciones ---
+
+def texto_resumen_cartera(historiales, cartera, mis_acciones, titulo):
+    """El resumen de tu cartera. Devuelve None si no tienes acciones."""
     if not mis_acciones:
-        return
+        return None
     detalle = []
     total_valor = total_invertido = total_hoy = 0
     senales_mias = []
     for ticker, acciones in mis_acciones.items():
         if ticker not in historiales:
-            detalle += ["", f"**{ticker}**: no pude conseguir su precio hoy."]
+            detalle += ["", f"**{ticker}**: no pude conseguir su precio."]
             continue
         cierres = historiales[ticker]["Close"]
         fila = cartera[cartera["Ticker"] == ticker].iloc[0]
@@ -341,9 +364,9 @@ def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
         total_hoy += cambio_hoy
         detalle += [
             "",
-            f"**{ticker}** — {acciones:g} acciones",
-            f"• Precio hoy: ${precio:,.2f} · Tu precio promedio: ${precio_promedio:,.2f}",
-            f"• Valen ${valor:,.2f} · Hoy: {color(cambio_hoy)} {dinero(cambio_hoy)}",
+            f"**{ticker}** — {n_acciones(acciones)}",
+            f"• Precio: ${precio:,.2f} · Tu precio promedio: ${precio_promedio:,.2f}",
+            f"• Valen ${valor:,.2f} · Último día: {color(cambio_hoy)} {dinero(cambio_hoy)}",
             f"• Si las vendieras ahora: {color(en_papel)} {'ganarías' if en_papel >= 0 else 'perderías'} "
             f"{monto(en_papel)} ({cambio_porcentual(valor, invertido):+.2f} %)",
         ]
@@ -352,11 +375,11 @@ def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
     total_en_papel = total_valor - total_invertido
     valor_ayer = total_valor - total_hoy
     realizada = cartera["Ganancia realizada"].sum()
-    lineas = [f"💼 **Tu cartera — {fecha_bonita(hoy)}**", ""]
-    lineas.append(f"• Tus acciones valen hoy **${total_valor:,.2f}** (te costaron ${total_invertido:,.2f})")
+    lineas = [titulo, ""]
+    lineas.append(f"• Tus acciones valen **${total_valor:,.2f}** (te costaron ${total_invertido:,.2f})")
     if valor_ayer:
-        lineas.append(f"• Hoy: {color(total_hoy)} {'ganaste' if total_hoy >= 0 else 'perdiste'} "
-                      f"{monto(total_hoy)} ({cambio_porcentual(total_valor, valor_ayer):+.2f} %) respecto a ayer")
+        lineas.append(f"• Último día de bolsa: {color(total_hoy)} {'ganaste' if total_hoy >= 0 else 'perdiste'} "
+                      f"{monto(total_hoy)} ({cambio_porcentual(total_valor, valor_ayer):+.2f} %)")
     if total_invertido:
         lineas.append(f"• Si vendieras todo ahora: {color(total_en_papel)} "
                       f"{'ganarías' if total_en_papel >= 0 else 'perderías'} {monto(total_en_papel)} "
@@ -365,7 +388,18 @@ def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
     if realizada:
         lineas.append(f"• Ya ganado con tus ventas: {color(realizada)} {dinero(realizada)}")
     lineas += detalle + bloque_de_senales(senales_mias)
-    mandar_a_discord(WEBHOOK_MIS_ACCIONES, "\n".join(lineas))
+    return "\n".join(lineas)
+
+
+def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
+    """El resumen diario de las 2:30: uno al canal de acciones y otro al de tus acciones."""
+    encabezado = [f"📊 **Resumen del mercado — {fecha_bonita(hoy)}**",
+                  "La bolsa de EE. UU. ya cerró. Así terminó el día para tu lista de tickers:"]
+    mandar_a_discord(WEBHOOK_ACCIONES, texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado))
+    texto_cartera = texto_resumen_cartera(historiales, cartera, mis_acciones,
+                                          f"💼 **Tu cartera — {fecha_bonita(hoy)}**")
+    if texto_cartera:
+        mandar_a_discord(WEBHOOK_MIS_ACCIONES, texto_cartera)
 
 
 # ---------- Una revisión completa ----------
@@ -379,10 +413,7 @@ def revisar_una_vez(ahora=None):
     # Qué tickers mirar: los de tickers.txt + los que tienes (aunque no estén en la lista).
     tickers_lista = leer_tickers()
     cartera, _ = calcular_cartera(leer_movimientos())
-    mis_acciones = {}
-    if not cartera.empty:
-        con_acciones = cartera[cartera["Acciones"] > 0]
-        mis_acciones = dict(zip(con_acciones["Ticker"], con_acciones["Acciones"]))
+    mis_acciones = mis_acciones_de(cartera)
     todos = list(dict.fromkeys(tickers_lista + list(mis_acciones)))  # sin repetidos
 
     historiales = {}
@@ -390,10 +421,14 @@ def revisar_una_vez(ahora=None):
         historial = descargar(ticker)
         if historial is not None:
             historiales[ticker] = historial
-            registrar(f"{ticker}: último dato del {fecha_del_ultimo_dato(historial)}, "
-                      f"cierre ${historial['Close'].iloc[-1]:,.2f}")
 
-    avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy)
+    nuevos = avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy)
+
+    # Una sola línea en el registro por cada revisión.
+    precios = " · ".join(f"{t} ${h['Close'].iloc[-1]:,.2f}" for t, h in historiales.items())
+    fechas = sorted({fecha_del_ultimo_dato(h).strftime("%d/%m") for h in historiales.values()})
+    registrar(f"Revisión: {precios} (datos del {', '.join(fechas)}). "
+              + (f"Avisos nuevos: {nuevos}." if nuevos else "Sin avisos."))
 
     if toca_resumen(memoria, ahora):
         hubo_bolsa_hoy = any(fecha_del_ultimo_dato(h) == hoy for h in historiales.values())
