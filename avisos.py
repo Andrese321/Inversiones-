@@ -3,6 +3,7 @@
 # main.py lo pone a funcionar "en segundo plano", a la vez que la página web.
 
 import json
+import math
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -79,6 +80,12 @@ def mandar_a_discord(archivo_webhook, texto):
         time.sleep(1)  # no mandar muchos mensajes seguidos
 
 
+def monto(cantidad):
+    """Escribe una cantidad sin signo, por ejemplo $12.50. Se usa cuando la frase ya dice
+    si es ganancia o pérdida ("perdiste $3.00", y no "perdiste -$3.00")."""
+    return f"${abs(cantidad):,.2f}"
+
+
 def dinero(cantidad):
     """Escribe una cantidad con signo, por ejemplo +$12.50 o -$3.00."""
     signo = "+" if cantidad >= 0 else "-"
@@ -124,6 +131,45 @@ def fecha_del_ultimo_dato(historial):
     return historial.index[-1].date()
 
 
+# ---------- Ayudas para escribir mensajes claros ----------
+
+DIAS_DE_LA_SEMANA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def fecha_bonita(fecha):
+    """Por ejemplo: viernes 27/11/2026"""
+    return f"{DIAS_DE_LA_SEMANA[fecha.weekday()]} {fecha.strftime('%d/%m/%Y')}"
+
+
+def color(valor):
+    """🟢 si es positivo, 🔴 si es negativo, ⚪ si es cero."""
+    if valor > 0:
+        return "🟢"
+    if valor < 0:
+        return "🔴"
+    return "⚪"
+
+
+def frase_maximo(datos):
+    """Explica qué tan lejos está el precio de su máximo del último año."""
+    distancia = datos["Dist. al máx. %"]
+    maximo = datos["Máx. 52 sem."]
+    if distancia > -1:
+        return f"Está prácticamente en su precio más alto del año (${maximo:,.2f})"
+    return f"Está {abs(distancia):.2f} % por debajo de su precio más alto del año (${maximo:,.2f})"
+
+
+def frase_tendencia(historial):
+    """Explica si el precio está por encima o por debajo de su media de 200 días."""
+    cierres = historial["Close"]
+    media_200 = cierres.rolling(200).mean().iloc[-1]
+    if math.isnan(media_200):  # no hay 200 días de datos
+        return None
+    if cierres.iloc[-1] >= media_200:
+        return f"Está por encima de su media de 200 días (${media_200:,.2f}): tendencia de largo plazo al alza"
+    return f"Está por debajo de su media de 200 días (${media_200:,.2f}): tendencia de largo plazo a la baja"
+
+
 # ---------- Avisos al momento ----------
 
 def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
@@ -147,22 +193,39 @@ def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
         for n in superados:
             memoria["avisos"][f"{ticker}|{hoy}|{direccion}|{n}"] = hoy.isoformat()
 
-        emoji = "🟢" if cambio > 0 else "🔴"
-        texto = (f"{emoji} **{ticker} {direccion} {cambio:+.2f} % hoy** (pasó el {nivel} %)\n"
-                 f"Precio: ${precio:,.2f} · Cierre anterior: ${cierre_anterior:,.2f}")
+        diferencia = precio - cierre_anterior
+        datos = calcular_datos(ticker, historial)
+        if nivel >= NIVELES_DE_AVISO[-1]:
+            explicacion = ("Es un movimiento **muy fuerte** para un solo día. Suele pasar por noticias: "
+                           "resultados de la empresa, datos de la economía o anuncios importantes.")
+        else:
+            explicacion = "Es un movimiento más grande de lo normal para un solo día."
+
+        lineas = [
+            f"{color(cambio)} **{ticker} {direccion} {cambio:+.2f} % hoy**",
+            f"{ticker} {'ha subido' if cambio > 0 else 'ha bajado'} más de un {nivel} % desde el cierre anterior. "
+            f"{explicacion}",
+            f"• Precio ahora: **${precio:,.2f}**",
+            f"• Cierre anterior: ${cierre_anterior:,.2f} ({dinero(diferencia)} por acción)",
+            f"• {frase_maximo(datos)}",
+        ]
         if ticker in mis_acciones:
             acciones = mis_acciones[ticker]
-            texto += f"\nTu posición ({acciones:g} acciones): {dinero(acciones * (precio - cierre_anterior))} hoy"
-            mandar_a_discord(WEBHOOK_MIS_ACCIONES, texto)
-        else:
-            mandar_a_discord(WEBHOOK_ACCIONES, texto)
+            lineas.append(f"• **Tu posición:** tienes {acciones:g} acciones. Hoy "
+                          f"{'ganan' if diferencia >= 0 else 'pierden'} {monto(acciones * diferencia)} "
+                          f"y ahora valen ${acciones * precio:,.2f}")
+        lineas.append(f"-# Aviso una vez al pasar el {NIVELES_DE_AVISO[0]} % y otra si llega al "
+                      f"{NIVELES_DE_AVISO[-1]} %. Los precios pueden tener unos minutos de retraso.")
+
+        canal = WEBHOOK_MIS_ACCIONES if ticker in mis_acciones else WEBHOOK_ACCIONES
+        mandar_a_discord(canal, "\n".join(lineas))
         registrar(f"Aviso enviado: {ticker} {cambio:+.2f} %")
 
 
 # ---------- Señales para el resumen diario ----------
 
 def buscar_senales(historial):
-    """Devuelve una lista de cosas importantes que pasaron hoy con este ticker."""
+    """Devuelve una lista de cosas importantes que pasaron hoy con este ticker, ya explicadas."""
     cierres = historial["Close"]
     media_50 = cierres.rolling(50).mean()
     media_200 = cierres.rolling(200).mean()
@@ -170,25 +233,38 @@ def buscar_senales(historial):
     senales = []
 
     if cierres.iloc[ayer] < media_200.iloc[ayer] and cierres.iloc[hoy] >= media_200.iloc[hoy]:
-        senales.append("📈 cruzó **hacia arriba** su media de 200 días")
+        senales.append("📈 **cruzó hacia arriba su media de 200 días.** El precio pasó por encima de su "
+                       "promedio del último año: se suele ver como señal de que la tendencia de largo plazo mejora.")
     if cierres.iloc[ayer] > media_200.iloc[ayer] and cierres.iloc[hoy] <= media_200.iloc[hoy]:
-        senales.append("📉 cruzó **hacia abajo** su media de 200 días")
+        senales.append("📉 **cruzó hacia abajo su media de 200 días.** El precio quedó por debajo de su "
+                       "promedio del último año: se suele ver como señal de que la tendencia de largo plazo se debilita.")
     if media_50.iloc[ayer] < media_200.iloc[ayer] and media_50.iloc[hoy] >= media_200.iloc[hoy]:
-        senales.append("✨ **cruce dorado** (la media de 50 pasó por encima de la de 200)")
+        senales.append("✨ **cruce dorado.** Su media de 50 días pasó por encima de la de 200: la tendencia "
+                       "de los últimos meses ya es mejor que la del último año. Mucha gente lo ve como señal positiva.")
     if media_50.iloc[ayer] > media_200.iloc[ayer] and media_50.iloc[hoy] <= media_200.iloc[hoy]:
-        senales.append("💀 **cruce de la muerte** (la media de 50 pasó por debajo de la de 200)")
+        senales.append("💀 **cruce de la muerte.** Su media de 50 días pasó por debajo de la de 200: la tendencia "
+                       "de los últimos meses es peor que la del último año. Mucha gente lo ve como señal negativa.")
 
     maximos = historial["High"]
     maximo_hasta_ayer = maximos.iloc[-253:-1].max()  # máximo del año anterior a hoy
     if maximos.iloc[hoy] > maximo_hasta_ayer:
-        senales.append("🏔️ **nuevo máximo de 52 semanas**")
+        senales.append("🏔️ **nuevo máximo de 52 semanas.** Hoy llegó a su precio más alto del último año.")
 
     distancia_hoy = cambio_porcentual(cierres.iloc[hoy], maximos.iloc[-252:].max())
     distancia_ayer = cambio_porcentual(cierres.iloc[ayer], maximo_hasta_ayer)
     for umbral, nombre in [(-10, "corrección"), (-20, "mercado bajista")]:
         if distancia_ayer > umbral >= distancia_hoy:
-            senales.append(f"⚠️ ya está más de {abs(umbral)} % por debajo de su máximo ({nombre})")
+            senales.append(f"⚠️ **entró en {nombre}.** Ya está más de {abs(umbral)} % por debajo de su "
+                           f"precio más alto del año.")
     return senales
+
+
+def bloque_de_senales(senales):
+    """Las líneas de 'Señales de hoy' para el final de un resumen."""
+    lineas = ["", "**Señales de hoy**"]
+    lineas += senales or ["Sin señales especiales hoy."]
+    lineas.append("-# Las señales ayudan a entender qué pasó; no predicen lo que va a pasar.")
+    return lineas
 
 
 # ---------- Resumen diario ----------
@@ -203,56 +279,85 @@ def toca_resumen(memoria, ahora):
 
 
 def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
-    fecha = hoy.strftime("%d/%m/%Y")
-
     # --- Resumen del mercado: toda tu lista de tickers.txt ---
-    lineas = [f"📊 **Resumen del mercado — {fecha}**"]
+    lineas = [f"📊 **Resumen del mercado — {fecha_bonita(hoy)}**",
+              "La bolsa de EE. UU. ya cerró. Así terminó el día para tu lista de tickers:"]
     senales_mercado = []
+    cuantos, cuantos_suben = 0, 0
     for ticker in tickers_lista:
         if ticker not in historiales:
+            lineas += ["", f"**{ticker}**: no pude conseguir su precio hoy."]
             continue
-        d = calcular_datos(ticker, historiales[ticker])
-        lineas.append(f"**{ticker}** ${d['Precio']:,.2f} · día {d['Día %']:+.2f} % · semana {d['Semana %']:+.2f} % "
-                      f"· año {d['Año %']:+.2f} % · del máximo {d['Dist. al máx. %']:+.2f} %")
+        historial = historiales[ticker]
+        d = calcular_datos(ticker, historial)
+        diferencia = d["Precio"] - historial["Close"].iloc[-2]
+        cuantos += 1
+        cuantos_suben += d["Día %"] > 0
+        lineas += [
+            "",
+            f"**{ticker}** — ${d['Precio']:,.2f}",
+            f"• Hoy: {color(d['Día %'])} {'subió' if d['Día %'] >= 0 else 'bajó'} {abs(d['Día %']):.2f} % "
+            f"({dinero(diferencia)} por acción)",
+            f"• Última semana: {color(d['Semana %'])} {d['Semana %']:+.2f} % · "
+            f"Último año: {color(d['Año %'])} {d['Año %']:+.2f} %",
+            f"• {frase_maximo(d)}",
+        ]
+        tendencia = frase_tendencia(historial)
+        if tendencia:
+            lineas.append(f"• {tendencia}")
         if ticker not in mis_acciones:  # las señales de lo tuyo van en el resumen de tu cartera
-            senales_mercado += [f"• {ticker}: {s}" for s in buscar_senales(historiales[ticker])]
-    lineas.append("\n**Señales de hoy**")
-    lineas += senales_mercado or ["Sin señales especiales hoy."]
+            senales_mercado += [f"• **{ticker}** {s}" for s in buscar_senales(historial)]
+    if cuantos:
+        lineas += ["", f"En total, **{cuantos_suben} de {cuantos}** subieron hoy."]
+    lineas += bloque_de_senales(senales_mercado)
     mandar_a_discord(WEBHOOK_ACCIONES, "\n".join(lineas))
 
     # --- Resumen de tu cartera: solo si tienes acciones ---
     if not mis_acciones:
         return
-    lineas = []
+    detalle = []
     total_valor = total_invertido = total_hoy = 0
     senales_mias = []
     for ticker, acciones in mis_acciones.items():
         if ticker not in historiales:
-            lineas.append(f"**{ticker}**: no pude conseguir su precio.")
+            detalle += ["", f"**{ticker}**: no pude conseguir su precio hoy."]
             continue
         cierres = historiales[ticker]["Close"]
-        invertido = cartera.loc[cartera["Ticker"] == ticker, "Invertido"].iloc[0]
-        valor = acciones * cierres.iloc[-1]
-        cambio_hoy = acciones * (cierres.iloc[-1] - cierres.iloc[-2])
+        fila = cartera[cartera["Ticker"] == ticker].iloc[0]
+        invertido, precio_promedio = fila["Invertido"], fila["Precio promedio"]
+        precio = cierres.iloc[-1]
+        valor = acciones * precio
+        cambio_hoy = acciones * (precio - cierres.iloc[-2])
+        en_papel = valor - invertido
         total_valor += valor
         total_invertido += invertido
         total_hoy += cambio_hoy
-        lineas.append(f"**{ticker}** {acciones:g} acciones · valor ${valor:,.2f} · hoy {dinero(cambio_hoy)} "
-                      f"· en papel {dinero(valor - invertido)} ({cambio_porcentual(valor, invertido):+.2f} %)")
-        senales_mias += [f"• {ticker}: {s}" for s in buscar_senales(historiales[ticker])]
+        detalle += [
+            "",
+            f"**{ticker}** — {acciones:g} acciones",
+            f"• Precio hoy: ${precio:,.2f} · Tu precio promedio: ${precio_promedio:,.2f}",
+            f"• Valen ${valor:,.2f} · Hoy: {color(cambio_hoy)} {dinero(cambio_hoy)}",
+            f"• Si las vendieras ahora: {color(en_papel)} {'ganarías' if en_papel >= 0 else 'perderías'} "
+            f"{monto(en_papel)} ({cambio_porcentual(valor, invertido):+.2f} %)",
+        ]
+        senales_mias += [f"• **{ticker}** {s}" for s in buscar_senales(historiales[ticker])]
 
-    en_papel = total_valor - total_invertido
+    total_en_papel = total_valor - total_invertido
     valor_ayer = total_valor - total_hoy
-    encabezado = [
-        f"💼 **Tu cartera — {fecha}**",
-        f"Valor: ${total_valor:,.2f} · Invertido: ${total_invertido:,.2f}",
-        f"Hoy: {dinero(total_hoy)} ({cambio_porcentual(total_valor, valor_ayer):+.2f} %)" if valor_ayer else "",
-        f"Ganancia en papel: {dinero(en_papel)} ({cambio_porcentual(total_valor, total_invertido):+.2f} %)"
-        if total_invertido else "",
-        f"Ganancia realizada (ventas): {dinero(cartera['Ganancia realizada'].sum())}",
-        "",
-    ]
-    lineas = encabezado + lineas + ["\n**Señales de hoy**"] + (senales_mias or ["Sin señales especiales hoy."])
+    realizada = cartera["Ganancia realizada"].sum()
+    lineas = [f"💼 **Tu cartera — {fecha_bonita(hoy)}**", ""]
+    lineas.append(f"• Tus acciones valen hoy **${total_valor:,.2f}** (te costaron ${total_invertido:,.2f})")
+    if valor_ayer:
+        lineas.append(f"• Hoy: {color(total_hoy)} {'ganaste' if total_hoy >= 0 else 'perdiste'} "
+                      f"{monto(total_hoy)} ({cambio_porcentual(total_valor, valor_ayer):+.2f} %) respecto a ayer")
+    if total_invertido:
+        lineas.append(f"• Si vendieras todo ahora: {color(total_en_papel)} "
+                      f"{'ganarías' if total_en_papel >= 0 else 'perderías'} {monto(total_en_papel)} "
+                      f"({cambio_porcentual(total_valor, total_invertido):+.2f} %)")
+        lineas.append("-# Sin contar comisiones ni impuestos de esa venta.")
+    if realizada:
+        lineas.append(f"• Ya ganado con tus ventas: {color(realizada)} {dinero(realizada)}")
+    lineas += detalle + bloque_de_senales(senales_mias)
     mandar_a_discord(WEBHOOK_MIS_ACCIONES, "\n".join(lineas))
 
 
@@ -298,12 +403,25 @@ def revisar_una_vez(ahora=None):
     guardar_memoria(memoria, hoy)
 
 
+def mensaje_de_inicio():
+    """El mensaje que se manda a Discord cada vez que arranca el servidor."""
+    hora_12 = HORA_DEL_RESUMEN - 12 if HORA_DEL_RESUMEN > 12 else HORA_DEL_RESUMEN
+    return "\n".join([
+        "✅ **Avisos activados**",
+        f"• Reviso los precios cada {MINUTOS_ENTRE_REVISIONES} minutos.",
+        f"• Te aviso al momento si un ticker sube o baja más de "
+        f"{' % o '.join(str(n) for n in NIVELES_DE_AVISO)} % en el día.",
+        f"• Resumen diario de lunes a viernes a las {hora_12}:{MINUTO_DEL_RESUMEN:02d} "
+        f"{'p. m.' if HORA_DEL_RESUMEN >= 12 else 'a. m.'} (hora de Ciudad Juárez), "
+        "después del cierre de la bolsa.",
+        "-# Este mensaje aparece cada vez que el servidor se reinicia.",
+    ])
+
+
 def revisar_para_siempre():
     """Lo que corre en segundo plano: revisar, esperar 15 minutos, y volver a empezar."""
     registrar(f"Avisos activados: reviso cada {MINUTOS_ENTRE_REVISIONES} minutos.")
-    aviso_inicio = (f"✅ **Avisos activados.** Reviso los precios cada {MINUTOS_ENTRE_REVISIONES} minutos. "
-                    f"Resumen diario de lunes a viernes a las {HORA_DEL_RESUMEN}:{MINUTO_DEL_RESUMEN:02d} "
-                    f"(hora de Ciudad Juárez).")
+    aviso_inicio = mensaje_de_inicio()
     for archivo in (WEBHOOK_MIS_ACCIONES, WEBHOOK_ACCIONES):
         try:
             mandar_a_discord(archivo, aviso_inicio)
