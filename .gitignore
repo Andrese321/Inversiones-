@@ -8,4 +8,4 @@ __pycache__/
 tmp/
 
 # Datos personales que se crean en el servidor.
-compras.csv
+movimientos.csv

@@ -175,113 +175,168 @@ if historiales:
             st.altair_chart(dibujo, use_container_width=True)
 
 
-# ---------- Mis compras ----------
+# ---------- Mis compras y ventas ----------
 
-ARCHIVO_COMPRAS = "compras.csv"
-COLUMNAS_COMPRAS = ["Ticker", "Cantidad", "Precio", "Fecha"]
+ARCHIVO_MOVIMIENTOS = "movimientos.csv"
+COLUMNAS_MOVIMIENTOS = ["Tipo", "Ticker", "Cantidad", "Precio", "Comisión", "Fecha"]
 
 
-def leer_compras():
-    """Lee compras.csv. Si todavía no existe, devuelve una tabla vacía."""
+def leer_movimientos():
+    """Lee movimientos.csv (compras y ventas). Si todavía no existe, devuelve una tabla vacía."""
     try:
-        return pd.read_csv(ARCHIVO_COMPRAS)
+        return pd.read_csv(ARCHIVO_MOVIMIENTOS)
     except FileNotFoundError:
-        return pd.DataFrame(columns=COLUMNAS_COMPRAS)
+        return pd.DataFrame(columns=COLUMNAS_MOVIMIENTOS)
 
 
-def guardar_compras(compras):
-    """Guarda la tabla de compras en compras.csv."""
-    compras[COLUMNAS_COMPRAS].to_csv(ARCHIVO_COMPRAS, index=False)
+def guardar_movimientos(movimientos):
+    """Guarda la tabla de movimientos en movimientos.csv."""
+    movimientos[COLUMNAS_MOVIMIENTOS].to_csv(ARCHIVO_MOVIMIENTOS, index=False)
 
 
-st.header("💼 Mis compras")
-compras = leer_compras()
+def calcular_cartera(movimientos):
+    """Repasa los movimientos en orden de fecha y calcula, para cada ticker:
+    cuántas acciones te quedan, cuánto te costaron y cuánto ganaste con las ventas.
+    Usa el método del PRECIO PROMEDIO: al vender, cada acción vendida "costó"
+    el precio promedio de las que tenías en ese momento."""
+    # Ordenar por fecha. Si una compra y una venta son del mismo día, primero la compra.
+    ordenados = movimientos.assign(orden=(movimientos["Tipo"] == "Venta").astype(int))
+    ordenados = ordenados.sort_values(["Fecha", "orden"], kind="stable")
 
-# st.form agrupa los campos: nada se guarda hasta pulsar "Guardar compra".
-with st.form("nueva_compra", clear_on_submit=True):
-    st.write("**Registrar una compra**")
-    ticker_compra = st.text_input("Ticker (por ejemplo VOO)")
+    cartera = {}  # un diccionario por ticker con sus números
+    for _, mov in ordenados.iterrows():
+        datos = cartera.setdefault(mov["Ticker"], {"Acciones": 0.0, "Invertido": 0.0, "Ganancia realizada": 0.0})
+        if mov["Tipo"] == "Compra":
+            datos["Acciones"] += mov["Cantidad"]
+            # Lo que pagaste por las acciones + la comisión de la compra
+            datos["Invertido"] += mov["Cantidad"] * mov["Precio"] + mov["Comisión"]
+        else:  # Venta
+            if mov["Cantidad"] > datos["Acciones"] + 1e-9:
+                st.warning(f"La venta de {mov['Ticker']} del {mov['Fecha']} es de más acciones "
+                           f"de las que tenías en esa fecha. No la tengo en cuenta: revisa tus movimientos.")
+                continue
+            precio_promedio = datos["Invertido"] / datos["Acciones"] if datos["Acciones"] else 0
+            costo_de_lo_vendido = precio_promedio * mov["Cantidad"]
+            lo_que_te_pagaron = mov["Cantidad"] * mov["Precio"] - mov["Comisión"]
+            datos["Ganancia realizada"] += lo_que_te_pagaron - costo_de_lo_vendido
+            datos["Acciones"] -= mov["Cantidad"]
+            datos["Invertido"] -= costo_de_lo_vendido
+            if datos["Acciones"] < 1e-9:  # vendiste todo: dejar en 0 exacto
+                datos["Acciones"] = 0.0
+                datos["Invertido"] = 0.0
+
+    tabla = pd.DataFrame([{"Ticker": t, **d} for t, d in cartera.items()])
+    if not tabla.empty:
+        tabla["Precio promedio"] = tabla["Invertido"] / tabla["Acciones"].where(tabla["Acciones"] > 0)
+    return tabla
+
+
+st.header("💼 Mis compras y ventas")
+movimientos = leer_movimientos()
+
+# st.form agrupa los campos: nada se guarda hasta pulsar "Guardar".
+with st.form("nuevo_movimiento", clear_on_submit=True):
+    st.write("**Registrar una compra o una venta**")
+    tipo = st.radio("Tipo", ["Compra", "Venta"], horizontal=True)
+    ticker_mov = st.text_input("Ticker (por ejemplo VOO)")
     cantidad = st.number_input("Cantidad de acciones", min_value=0.0, step=1.0, format="%.4f")
-    precio_compra = st.number_input("Precio por acción ($)", min_value=0.0, step=1.0, format="%.2f")
-    fecha = st.date_input("Fecha de compra", format="DD/MM/YYYY")
-    if st.form_submit_button("Guardar compra"):
-        ticker_compra = ticker_compra.strip().upper()
-        if not ticker_compra or cantidad <= 0 or precio_compra <= 0:
+    precio_mov = st.number_input("Precio por acción ($)", min_value=0.0, step=1.0, format="%.2f")
+    comision = st.number_input("Comisión que te cobró el bróker ($, si no hubo deja 0)",
+                               min_value=0.0, step=1.0, format="%.2f")
+    fecha = st.date_input("Fecha", format="DD/MM/YYYY")
+    if st.form_submit_button("Guardar"):
+        ticker_mov = ticker_mov.strip().upper()
+        # Cuántas acciones de ese ticker tienes ahora (para no vender de más)
+        cartera_actual = calcular_cartera(movimientos)
+        fila = cartera_actual[cartera_actual["Ticker"] == ticker_mov] if not cartera_actual.empty else cartera_actual
+        acciones_que_tienes = fila["Acciones"].sum() if not fila.empty else 0
+
+        if not ticker_mov or cantidad <= 0 or precio_mov <= 0:
             st.error("Rellena el ticker, la cantidad y el precio.")
+        elif tipo == "Venta" and cantidad > acciones_que_tienes + 1e-9:
+            st.error(f"No puedes vender {cantidad:g} acciones de {ticker_mov}: "
+                     f"solo tienes {acciones_que_tienes:g}.")
         else:
             # Añadir una fila nueva al final de la tabla y guardar el archivo.
-            compras.loc[len(compras)] = [ticker_compra, cantidad, precio_compra, str(fecha)]
-            guardar_compras(compras)
-            st.success(f"Compra de {ticker_compra} guardada.")
+            movimientos.loc[len(movimientos)] = [tipo, ticker_mov, cantidad, precio_mov, comision, str(fecha)]
+            guardar_movimientos(movimientos)
+            st.success(f"{tipo} de {ticker_mov} guardada.")
 
-if compras.empty:
-    st.info("Todavía no has registrado compras. Puedes probar con una compra de mentira "
+if movimientos.empty:
+    st.info("Todavía no has registrado movimientos. Puedes probar con una compra de mentira "
             "y borrarla después.")
 else:
-    # --- Resumen por ticker ---
-    compras["Invertido"] = compras["Cantidad"] * compras["Precio"]
-    resumen = compras.groupby("Ticker", as_index=False).agg(
-        Cantidad=("Cantidad", "sum"),
-        Invertido=("Invertido", "sum"),
-    )
+    cartera = calcular_cartera(movimientos)
 
+    # --- Precio de hoy de lo que todavía tienes ---
     precios_actuales = {}
-    for ticker in resumen["Ticker"]:
+    for ticker in cartera.loc[cartera["Acciones"] > 0, "Ticker"]:
         try:
             precios_actuales[ticker] = descargar_historial(ticker)["Close"].iloc[-1]
         except Exception:  # ticker mal escrito o Yahoo no responde
-            precios_actuales[ticker] = None
             st.warning(f"No encontré el precio actual de {ticker}.")
 
-    resumen["Precio actual"] = resumen["Ticker"].map(precios_actuales).astype(float)
-    resumen["Valor actual"] = resumen["Cantidad"] * resumen["Precio actual"]
-    resumen["Ganancia $"] = resumen["Valor actual"] - resumen["Invertido"]
-    resumen["Ganancia %"] = resumen["Ganancia $"] / resumen["Invertido"] * 100
+    cartera["Precio actual"] = cartera["Ticker"].map(precios_actuales).astype(float)
+    cartera["Valor actual"] = cartera["Acciones"] * cartera["Precio actual"]
+    # Ganancia "en papel": lo que ganarías si vendieras todo ahora
+    cartera["Ganancia en papel $"] = cartera["Valor actual"] - cartera["Invertido"]
+    cartera["Ganancia en papel %"] = cartera["Ganancia en papel $"] / cartera["Invertido"] * 100
 
     # --- Totales ---
-    total_invertido = resumen["Invertido"].sum()
-    total_valor = resumen["Valor actual"].sum()
-    total_ganancia = total_valor - total_invertido
+    total_invertido = cartera["Invertido"].sum()
+    total_valor = cartera["Valor actual"].sum()
+    total_en_papel = total_valor - total_invertido
+    total_realizada = cartera["Ganancia realizada"].sum()
 
-    columna1, columna2, columna3 = st.columns(3)
-    columna1.metric("Total invertido", f"${total_invertido:,.2f}")
+    columna1, columna2 = st.columns(2)
+    columna1.metric("Invertido ahora", f"${total_invertido:,.2f}")
     columna2.metric("Valor actual", f"${total_valor:,.2f}")
-    columna3.metric("Ganancia / pérdida", f"${total_ganancia:,.2f}",
-                    delta=f"{total_ganancia / total_invertido * 100:+.2f} %")
+    columna3, columna4 = st.columns(2)
+    porcentaje = f"{total_en_papel / total_invertido * 100:+.2f} %" if total_invertido else None
+    columna3.metric("Ganancia en papel", f"${total_en_papel:,.2f}", delta=porcentaje,
+                    help="Lo que ganarías (o perderías) si vendieras todo ahora, sin contar "
+                         "comisiones ni impuestos de esa venta.")
+    columna4.metric("Ganancia realizada", f"${total_realizada:,.2f}",
+                    help="Lo que ya ganaste (o perdiste) de verdad con las ventas que hiciste.")
 
     st.write("**Por ticker**")
     st.dataframe(
-        resumen,
+        cartera[["Ticker", "Acciones", "Precio promedio", "Invertido", "Precio actual",
+                 "Valor actual", "Ganancia en papel $", "Ganancia en papel %", "Ganancia realizada"]],
         hide_index=True,
         column_config={
             "Ticker": TICKER_FIJO,
-            "Cantidad": st.column_config.NumberColumn(format="%.4f"),
+            "Acciones": st.column_config.NumberColumn(format="%.4f"),
+            "Precio promedio": DINERO,
             "Invertido": DINERO,
             "Precio actual": DINERO,
             "Valor actual": DINERO,
-            "Ganancia $": DINERO,
-            "Ganancia %": PORCENTAJE,
+            "Ganancia en papel $": DINERO,
+            "Ganancia en papel %": PORCENTAJE,
+            "Ganancia realizada": DINERO,
         },
     )
 
     # --- Historial y borrar ---
-    st.write("**Historial de compras**")
+    st.write("**Historial de movimientos**")
     st.dataframe(
-        compras[COLUMNAS_COMPRAS],
+        movimientos[COLUMNAS_MOVIMIENTOS],
         hide_index=True,
         column_config={
-            "Ticker": TICKER_FIJO,
+            "Tipo": st.column_config.TextColumn(pinned=True),
             "Cantidad": st.column_config.NumberColumn(format="%.4f"),
             "Precio": DINERO,
+            "Comisión": DINERO,
         },
     )
 
-    with st.expander("🗑️ Borrar una compra"):
+    with st.expander("🗑️ Borrar un movimiento"):
         def describir(numero_fila):
-            fila = compras.loc[numero_fila]
-            return f"{fila['Ticker']}: {fila['Cantidad']:g} a ${fila['Precio']:.2f} ({fila['Fecha']})"
+            fila = movimientos.loc[numero_fila]
+            return (f"{fila['Tipo']} {fila['Ticker']}: {fila['Cantidad']:g} "
+                    f"a ${fila['Precio']:.2f} ({fila['Fecha']})")
 
-        a_borrar = st.selectbox("¿Cuál?", options=compras.index, format_func=describir)
-        if st.button("Borrar esta compra"):
-            guardar_compras(compras.drop(a_borrar))
+        a_borrar = st.selectbox("¿Cuál?", options=movimientos.index, format_func=describir)
+        if st.button("Borrar este movimiento"):
+            guardar_movimientos(movimientos.drop(a_borrar))
             st.rerun()
