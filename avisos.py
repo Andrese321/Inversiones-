@@ -160,14 +160,21 @@ def frase_maximo(datos):
 
 
 def frase_tendencia(historial):
-    """Explica si el precio está por encima o por debajo de su media de 200 días."""
+    """Explica cómo se ha movido el precio en los últimos meses, comparándolo con su media de 200 días.
+    Ojo: describe el pasado, no predice el futuro."""
     cierres = historial["Close"]
     media_200 = cierres.rolling(200).mean().iloc[-1]
     if math.isnan(media_200):  # no hay 200 días de datos
         return None
-    if cierres.iloc[-1] >= media_200:
-        return f"Está por encima de su media de 200 días (${media_200:,.2f}): tendencia de largo plazo al alza"
-    return f"Está por debajo de su media de 200 días (${media_200:,.2f}): tendencia de largo plazo a la baja"
+    distancia = cambio_porcentual(cierres.iloc[-1], media_200)
+    if abs(distancia) < 1:  # a menos de 1 % de la media: no hay una dirección clara
+        return (f"Está muy cerca de su media de 200 días (${media_200:,.2f}): "
+                "en los últimos meses no ha tenido una dirección clara")
+    if distancia > 0:
+        return (f"Está {distancia:.1f} % por encima de su media de 200 días (${media_200:,.2f}): "
+                "en los últimos meses ha venido subiendo")
+    return (f"Está {abs(distancia):.1f} % por debajo de su media de 200 días (${media_200:,.2f}): "
+            "en los últimos meses ha venido bajando")
 
 
 # ---------- Avisos al momento ----------
