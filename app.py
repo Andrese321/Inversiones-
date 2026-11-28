@@ -53,7 +53,9 @@ def descargar_historial(ticker):
     """Precios diarios de los últimos 2 años de un ticker.
     Pedimos 2 años (y no 1) porque la media de 200 días necesita
     200 días de bolsa anteriores para poder calcularse."""
-    return yf.Ticker(ticker).history(period="2y")
+    historial = yf.Ticker(ticker).history(period="2y")
+    # A veces Yahoo manda una fila sin precio (vacía): la quitamos para no mostrar "nan".
+    return historial.dropna(subset=["Close"])
 
 
 # Formatos de las columnas de números, para no repetirlos en cada tabla.

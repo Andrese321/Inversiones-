@@ -84,6 +84,8 @@ def descargar(ticker):
     """Precios diarios de 2 años. Devuelve None si falla o no hay datos suficientes."""
     try:
         historial = yf.Ticker(ticker).history(period="2y")
+        # A veces Yahoo manda una fila sin precio (vacía): la quitamos para no mostrar "nan".
+        historial = historial.dropna(subset=["Close"])
     except Exception as error:
         print(f"[avisos] No pude descargar {ticker}: {error}")
         return None
