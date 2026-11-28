@@ -33,6 +33,30 @@ WEBHOOK_ACCIONES = "webhook_acciones.txt"          # tu lista de tickers
 # Aquí se apunta qué avisos ya se mandaron, para no repetirlos (ni al reiniciar).
 ARCHIVO_MEMORIA = "avisos_enviados.json"
 
+# Aquí se escribe lo que van haciendo los avisos (lo puedes abrir desde "Archivos").
+ARCHIVO_REGISTRO = "avisos.log"
+
+# Si a la hora del resumen todavía no hay datos de hoy, se reintenta hasta esta hora.
+# Pasada esta hora sin datos de hoy, se entiende que fue festivo.
+HORA_LIMITE_DEL_RESUMEN = 18
+
+
+def registrar(mensaje):
+    """Escribe el mensaje en la consola y también en avisos.log, con la fecha y hora."""
+    momento = datetime.now(ZONA_HORARIA).strftime("%Y-%m-%d %H:%M")
+    linea = f"[avisos {momento}] {mensaje}"
+    print(linea)
+    with open(ARCHIVO_REGISTRO, "a", encoding="utf-8") as archivo:
+        archivo.write(linea + "\n")
+
+
+def recortar_registro():
+    """Si avisos.log pasa de 1 MB, dejar solo la mitad más reciente."""
+    texto = leer_archivo(ARCHIVO_REGISTRO) or ""
+    if len(texto) > 1_000_000:
+        with open(ARCHIVO_REGISTRO, "w", encoding="utf-8") as archivo:
+            archivo.write(texto[len(texto) // 2:])
+
 
 # ---------- Mandar mensajes a Discord ----------
 
@@ -40,7 +64,7 @@ def mandar_a_discord(archivo_webhook, texto):
     """Manda un mensaje al canal cuyo webhook está guardado en archivo_webhook."""
     url = (leer_archivo(archivo_webhook) or "").strip()
     if not url:
-        print(f"[avisos] Falta el archivo {archivo_webhook}: no mando el mensaje.")
+        registrar(f"Falta el archivo {archivo_webhook}: no mando el mensaje.")
         return
     # Discord acepta como máximo 2000 letras por mensaje: si es más largo, lo partimos.
     trozos = [""]
@@ -51,7 +75,7 @@ def mandar_a_discord(archivo_webhook, texto):
     for trozo in trozos:
         respuesta = requests.post(url, json={"content": trozo, "username": "Mis inversiones"}, timeout=20)
         if respuesta.status_code >= 300:
-            print(f"[avisos] Discord respondió {respuesta.status_code}: {respuesta.text[:200]}")
+            registrar(f"Discord respondió {respuesta.status_code}: {respuesta.text[:200]}")
         time.sleep(1)  # no mandar muchos mensajes seguidos
 
 
@@ -87,10 +111,10 @@ def descargar(ticker):
         # A veces Yahoo manda una fila sin precio (vacía): la quitamos para no mostrar "nan".
         historial = historial.dropna(subset=["Close"])
     except Exception as error:
-        print(f"[avisos] No pude descargar {ticker}: {error}")
+        registrar(f"No pude descargar {ticker}: {error}")
         return None
     if len(historial) < 6:
-        print(f"[avisos] No hay datos suficientes de {ticker}.")
+        registrar(f"No hay datos suficientes de {ticker}.")
         return None
     return historial
 
@@ -132,7 +156,7 @@ def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
             mandar_a_discord(WEBHOOK_MIS_ACCIONES, texto)
         else:
             mandar_a_discord(WEBHOOK_ACCIONES, texto)
-        print(f"[avisos] Aviso enviado: {ticker} {cambio:+.2f} %")
+        registrar(f"Aviso enviado: {ticker} {cambio:+.2f} %")
 
 
 # ---------- Señales para el resumen diario ----------
@@ -237,6 +261,7 @@ def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
 def revisar_una_vez(ahora=None):
     ahora = ahora or datetime.now(ZONA_HORARIA)
     hoy = ahora.date()
+    recortar_registro()
     memoria = leer_memoria()
 
     # Qué tickers mirar: los de tickers.txt + los que tienes (aunque no estén en la lista).
@@ -253,6 +278,8 @@ def revisar_una_vez(ahora=None):
         historial = descargar(ticker)
         if historial is not None:
             historiales[ticker] = historial
+            registrar(f"{ticker}: último dato del {fecha_del_ultimo_dato(historial)}, "
+                      f"cierre ${historial['Close'].iloc[-1]:,.2f}")
 
     avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy)
 
@@ -260,17 +287,20 @@ def revisar_una_vez(ahora=None):
         hubo_bolsa_hoy = any(fecha_del_ultimo_dato(h) == hoy for h in historiales.values())
         if hubo_bolsa_hoy:
             mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy)
-            print("[avisos] Resumen diario enviado.")
+            registrar("Resumen diario enviado.")
+            memoria["ultimo_resumen"] = hoy.isoformat()
+        elif ahora.hour >= HORA_LIMITE_DEL_RESUMEN:
+            registrar("Hoy no hubo bolsa (festivo): no mando resumen.")
+            memoria["ultimo_resumen"] = hoy.isoformat()
         else:
-            print("[avisos] Hoy no hubo bolsa (festivo): no mando resumen.")
-        memoria["ultimo_resumen"] = hoy.isoformat()
+            registrar("Todavía no hay datos de hoy en Yahoo: reintento el resumen en la próxima revisión.")
 
     guardar_memoria(memoria, hoy)
 
 
 def revisar_para_siempre():
     """Lo que corre en segundo plano: revisar, esperar 15 minutos, y volver a empezar."""
-    print(f"[avisos] Avisos activados: reviso cada {MINUTOS_ENTRE_REVISIONES} minutos.")
+    registrar(f"Avisos activados: reviso cada {MINUTOS_ENTRE_REVISIONES} minutos.")
     aviso_inicio = (f"✅ **Avisos activados.** Reviso los precios cada {MINUTOS_ENTRE_REVISIONES} minutos. "
                     f"Resumen diario de lunes a viernes a las {HORA_DEL_RESUMEN}:{MINUTO_DEL_RESUMEN:02d} "
                     f"(hora de Ciudad Juárez).")
@@ -278,11 +308,11 @@ def revisar_para_siempre():
         try:
             mandar_a_discord(archivo, aviso_inicio)
         except Exception as error:
-            print(f"[avisos] No pude mandar el mensaje de inicio: {error}")
+            registrar(f"No pude mandar el mensaje de inicio: {error}")
 
     while True:
         try:
             revisar_una_vez()
         except Exception as error:  # si algo falla, avisar en la consola y seguir
-            print(f"[avisos] Error en la revisión: {error}")
+            registrar(f"Error en la revisión: {error}")
         time.sleep(MINUTOS_ENTRE_REVISIONES * 60)
