@@ -7,29 +7,19 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 
+# Funciones compartidas con avisos.py (están en comun.py)
+from comun import (
+    COLUMNAS_MOVIMIENTOS,
+    DIAS_DE_BOLSA_EN_UN_ANO,
+    ARCHIVO_MOVIMIENTOS,
+    calcular_cartera,
+    calcular_datos,
+    leer_archivo,
+    leer_movimientos,
+    leer_tickers,
+)
+
 st.set_page_config(page_title="Mis inversiones", page_icon="📈")
-
-
-# ---------- Leer archivos de texto ----------
-
-def leer_archivo(nombre):
-    """Devuelve el texto de un archivo, o None si el archivo no existe."""
-    try:
-        with open(nombre, encoding="utf-8") as archivo:
-            return archivo.read()
-    except FileNotFoundError:
-        return None
-
-
-def leer_tickers():
-    """Lee tickers.txt: un ticker por línea. Las líneas que empiezan con # se ignoran."""
-    texto = leer_archivo("tickers.txt") or ""
-    tickers = []
-    for linea in texto.splitlines():
-        linea = linea.strip().upper()
-        if linea and not linea.startswith("#"):
-            tickers.append(linea)
-    return tickers
 
 
 # ---------- Contraseña ----------
@@ -64,33 +54,6 @@ def descargar_historial(ticker):
     Pedimos 2 años (y no 1) porque la media de 200 días necesita
     200 días de bolsa anteriores para poder calcularse."""
     return yf.Ticker(ticker).history(period="2y")
-
-
-# Un año tiene unos 252 días de bolsa (no cuenta fines de semana ni festivos).
-DIAS_DE_BOLSA_EN_UN_ANO = 252
-
-
-def cambio_porcentual(precio_nuevo, precio_viejo):
-    return (precio_nuevo - precio_viejo) / precio_viejo * 100
-
-
-def calcular_datos(ticker, historial):
-    """Saca de los precios diarios los números que queremos mostrar."""
-    ultimo_ano = historial.tail(DIAS_DE_BOLSA_EN_UN_ANO)  # solo el último año
-    cierres = ultimo_ano["Close"]
-    precio = cierres.iloc[-1]          # último precio
-    maximo_52_semanas = ultimo_ano["High"].max()
-    return {
-        "Ticker": ticker,
-        "Precio": precio,
-        # iloc[-2] = el día anterior; iloc[-6] = hace 5 días de bolsa (1 semana)
-        "Día %": cambio_porcentual(precio, cierres.iloc[-2]),
-        "Semana %": cambio_porcentual(precio, cierres.iloc[-6]),
-        # iloc[0] = el primer día del último año
-        "Año %": cambio_porcentual(precio, cierres.iloc[0]),
-        "Máx. 52 sem.": maximo_52_semanas,
-        "Dist. al máx. %": cambio_porcentual(precio, maximo_52_semanas),
-    }
 
 
 # Formatos de las columnas de números, para no repetirlos en cada tabla.
@@ -177,58 +140,9 @@ if historiales:
 
 # ---------- Mis compras y ventas ----------
 
-ARCHIVO_MOVIMIENTOS = "movimientos.csv"
-COLUMNAS_MOVIMIENTOS = ["Tipo", "Ticker", "Cantidad", "Precio", "Comisión", "Fecha"]
-
-
-def leer_movimientos():
-    """Lee movimientos.csv (compras y ventas). Si todavía no existe, devuelve una tabla vacía."""
-    try:
-        return pd.read_csv(ARCHIVO_MOVIMIENTOS)
-    except FileNotFoundError:
-        return pd.DataFrame(columns=COLUMNAS_MOVIMIENTOS)
-
-
 def guardar_movimientos(movimientos):
     """Guarda la tabla de movimientos en movimientos.csv."""
     movimientos[COLUMNAS_MOVIMIENTOS].to_csv(ARCHIVO_MOVIMIENTOS, index=False)
-
-
-def calcular_cartera(movimientos):
-    """Repasa los movimientos en orden de fecha y calcula, para cada ticker:
-    cuántas acciones te quedan, cuánto te costaron y cuánto ganaste con las ventas.
-    Usa el método del PRECIO PROMEDIO: al vender, cada acción vendida "costó"
-    el precio promedio de las que tenías en ese momento."""
-    # Ordenar por fecha. Si una compra y una venta son del mismo día, primero la compra.
-    ordenados = movimientos.assign(orden=(movimientos["Tipo"] == "Venta").astype(int))
-    ordenados = ordenados.sort_values(["Fecha", "orden"], kind="stable")
-
-    cartera = {}  # un diccionario por ticker con sus números
-    for _, mov in ordenados.iterrows():
-        datos = cartera.setdefault(mov["Ticker"], {"Acciones": 0.0, "Invertido": 0.0, "Ganancia realizada": 0.0})
-        if mov["Tipo"] == "Compra":
-            datos["Acciones"] += mov["Cantidad"]
-            # Lo que pagaste por las acciones + la comisión de la compra
-            datos["Invertido"] += mov["Cantidad"] * mov["Precio"] + mov["Comisión"]
-        else:  # Venta
-            if mov["Cantidad"] > datos["Acciones"] + 1e-9:
-                st.warning(f"La venta de {mov['Ticker']} del {mov['Fecha']} es de más acciones "
-                           f"de las que tenías en esa fecha. No la tengo en cuenta: revisa tus movimientos.")
-                continue
-            precio_promedio = datos["Invertido"] / datos["Acciones"] if datos["Acciones"] else 0
-            costo_de_lo_vendido = precio_promedio * mov["Cantidad"]
-            lo_que_te_pagaron = mov["Cantidad"] * mov["Precio"] - mov["Comisión"]
-            datos["Ganancia realizada"] += lo_que_te_pagaron - costo_de_lo_vendido
-            datos["Acciones"] -= mov["Cantidad"]
-            datos["Invertido"] -= costo_de_lo_vendido
-            if datos["Acciones"] < 1e-9:  # vendiste todo: dejar en 0 exacto
-                datos["Acciones"] = 0.0
-                datos["Invertido"] = 0.0
-
-    tabla = pd.DataFrame([{"Ticker": t, **d} for t, d in cartera.items()])
-    if not tabla.empty:
-        tabla["Precio promedio"] = tabla["Invertido"] / tabla["Acciones"].where(tabla["Acciones"] > 0)
-    return tabla
 
 
 st.header("💼 Mis compras y ventas")
@@ -247,7 +161,7 @@ with st.form("nuevo_movimiento", clear_on_submit=True):
     if st.form_submit_button("Guardar"):
         ticker_mov = ticker_mov.strip().upper()
         # Cuántas acciones de ese ticker tienes ahora (para no vender de más)
-        cartera_actual = calcular_cartera(movimientos)
+        cartera_actual, _ = calcular_cartera(movimientos)
         fila = cartera_actual[cartera_actual["Ticker"] == ticker_mov] if not cartera_actual.empty else cartera_actual
         acciones_que_tienes = fila["Acciones"].sum() if not fila.empty else 0
 
@@ -266,7 +180,9 @@ if movimientos.empty:
     st.info("Todavía no has registrado movimientos. Puedes probar con una compra de mentira "
             "y borrarla después.")
 else:
-    cartera = calcular_cartera(movimientos)
+    cartera, problemas = calcular_cartera(movimientos)
+    for problema in problemas:
+        st.warning(problema)
 
     # --- Precio de hoy de lo que todavía tienes ---
     precios_actuales = {}

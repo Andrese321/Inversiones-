@@ -1,14 +1,18 @@
 # main.py
 # Punto de entrada del programa. Pterodactyl ejecuta este archivo.
 # Paso 1: instala las librerías de requirements.txt.
-# Paso 2: arranca la página web de Streamlit (app.py) en el puerto 25712.
-# Más adelante aquí también arrancaremos el revisor de precios en segundo plano.
+# Paso 2: arranca los avisos de Discord en segundo plano (avisos.py).
+# Paso 3: arranca la página web de Streamlit (app.py) en el puerto 25712.
 
 import os
 import subprocess
 import sys
+import threading
 
 PUERTO = 25712
+
+# Que cada print() salga en la consola al momento (y no "guardado" para después).
+sys.stdout.reconfigure(line_buffering=True)
 
 # --- Paso 1: instalar librerías ---
 # pip descarga los archivos primero a una carpeta temporal (/tmp).
@@ -27,7 +31,16 @@ subprocess.run(
     env=entorno,
 )
 
-# --- Paso 2: arrancar la página web ---
+# --- Paso 2: avisos de Discord en segundo plano ---
+# Se importa aquí (y no arriba) porque necesita las librerías que se instalan en el paso 1.
+import avisos
+
+# Un "hilo" (thread) es como un segundo trabajador: corre avisos.revisar_para_siempre()
+# al mismo tiempo que la página web. daemon=True = si el programa se apaga, él también.
+hilo_avisos = threading.Thread(target=avisos.revisar_para_siempre, daemon=True)
+hilo_avisos.start()
+
+# --- Paso 3: arrancar la página web ---
 print(f"Iniciando la página web en el puerto {PUERTO}...")
 
 # Esto equivale a escribir en la terminal:

@@ -9,3 +9,6 @@ tmp/
 
 # Datos personales que se crean en el servidor.
 movimientos.csv
+# Webhooks de Discord (secretos) y memoria de avisos.
+webhook*.txt
+avisos_enviados.json
