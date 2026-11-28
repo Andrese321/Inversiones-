@@ -54,6 +54,19 @@ Un **ticker** es el código corto que identifica una acción o un ETF en la bols
 **Bolsas de otros países** llevan un sufijo. Por ejemplo, en la bolsa de México: `WALMEX.MX`.
 """),
 
+    "pesos": ("💱 Pesos, dólares y fracciones", """
+Las acciones y ETFs de EE. UU. cotizan en **dólares**. Desde México normalmente se compran **en pesos** (por ejemplo, a través del SIC, el Sistema Internacional de Cotizaciones): el precio en pesos es más o menos el precio en dólares × el **tipo de cambio** (cuántos pesos vale 1 dólar).
+
+**Fracciones:** muchos brókeres permiten comprar **pedacitos** de una acción. Con $500 pesos puedes tener, por ejemplo, 0.04 de VOO, y ganas o pierdes en la misma proporción. No necesitas una acción entera para empezar. Revisa si tu bróker lo permite.
+
+**El tipo de cambio también mueve tu dinero.** Si inviertes pesos en algo que cotiza en dólares:
+• Si el **dólar sube** frente al peso, tu inversión vale **más pesos**, aunque la acción no se mueva.
+• Si el **peso se fortalece**, vale **menos pesos**.
+A esto se le llama **riesgo cambiario**.
+
+**En este bot:** con `/moneda` eliges ver todo en pesos o en dólares. En pesos, cada día se convierte con el tipo de cambio de ese día, así que los % y tus ganancias ya incluyen el efecto del tipo de cambio. Al registrar una compra eliges en qué moneda pagaste, y el tipo de cambio de ese día se guarda solo.
+"""),
+
     "broker": ("📱 ¿Qué es un bróker y cómo se compra o vende?", """
 Un **bróker** es la empresa (normalmente una app) que te permite comprar y vender acciones. Tú no compras directamente en la bolsa: el bróker lo hace por ti.
 

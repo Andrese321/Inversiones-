@@ -24,30 +24,37 @@ from avisos import (
     bloque_de_senales,
     buscar_senales,
     color,
+    convertir_todos,
     descargar,
-    dinero,
     fecha_bonita,
     fecha_del_ultimo_dato,
     frase_tendencia,
     lineas_de_ticker,
     mis_acciones_de,
-    monto,
+    nota_moneda,
     partir_en_trozos,
     registrar,
     texto_resumen_cartera,
     texto_resumen_mercado,
 )
 from comun import (
+    MONEDAS,
     DIAS_DE_BOLSA_EN_UN_ANO,
     agregar_movimiento,
     agregar_ticker,
     calcular_cartera,
+    con_moneda,
+    dinero,
+    guardar_moneda,
     guardar_movimientos,
     leer_archivo,
+    leer_moneda,
     leer_movimientos,
     leer_tickers,
+    monto,
     n_acciones,
     quitar_ticker,
+    tipo_de_cambio_hoy,
 )
 from guia import TEMAS
 
@@ -117,6 +124,11 @@ def descargar_varios(tickers):
     return historiales
 
 
+def descargar_en_moneda(tickers):
+    """Descarga y convierte a tu moneda. Devuelve (historiales, moneda usada)."""
+    return convertir_todos(descargar_varios(tickers), leer_moneda())
+
+
 def no_encontrado(ticker):
     return (f"❓ No encontré datos de **{ticker}** en Yahoo Finance. ¿Está bien escrito?\n"
             f"-# Usa `/aprender ticker` para saber cómo encontrar el código correcto.")
@@ -152,18 +164,25 @@ async def sugerir_tickers(interaction, escrito: str):
 async def precio(interaction: discord.Interaction, ticker: str):
     await interaction.response.defer(thinking=True)  # "pensando...": Yahoo puede tardar unos segundos
     ticker = ticker.strip().upper()
-    historial = await asyncio.to_thread(descargar, ticker)
-    if historial is None:
+    historiales, moneda = await asyncio.to_thread(descargar_en_moneda, [ticker])
+    if ticker not in historiales:
         await interaction.followup.send(no_encontrado(ticker))
         return
+    historial = historiales[ticker]
 
-    lineas = [f"🔎 Datos del último día de bolsa ({fecha_bonita(fecha_del_ultimo_dato(historial))})", ""]
-    lineas += lineas_de_ticker(ticker, historial)
+    lineas = [f"🔎 Datos del último día de bolsa ({fecha_bonita(fecha_del_ultimo_dato(historial))})",
+              f"-# {nota_moneda(moneda)}", ""]
+    lineas += lineas_de_ticker(ticker, historial, moneda)
+    if moneda == "MXN":  # también el precio en dólares, como referencia
+        try:
+            lineas.append(f"• En dólares: {con_moneda(historial['Close'].iloc[-1] / tipo_de_cambio_hoy(), 'USD')}")
+        except Exception:
+            pass
     _, mis_acciones = cartera_actual()
     if ticker in mis_acciones:
         acciones = mis_acciones[ticker]
         lineas.append(f"• **Tienes {n_acciones(acciones)}**, que valen "
-                      f"${acciones * historial['Close'].iloc[-1]:,.2f}. Más detalle con `/cartera`.")
+                      f"{con_moneda(acciones * historial['Close'].iloc[-1], moneda)}. Más detalle con `/cartera`.")
     lineas += bloque_de_senales(buscar_senales(historial), titulo="Señales del último día")
     lineas.append("-# ¿Algo no se entiende? Usa `/aprender`. Gráfica con `/grafica`.")
     await responder(interaction, "\n".join(lineas))
@@ -177,20 +196,23 @@ async def resumen(interaction: discord.Interaction):
         await interaction.followup.send("Tu lista de tickers está vacía. Añade uno con `/agregar`.")
         return
     _, mis_acciones = cartera_actual()
-    historiales = await asyncio.to_thread(descargar_varios, tickers)
+    historiales, moneda = await asyncio.to_thread(descargar_en_moneda, tickers)
     if not historiales:
         await interaction.followup.send("No pude descargar ningún precio. Prueba de nuevo en un rato.")
         return
     fecha = max(fecha_del_ultimo_dato(h) for h in historiales.values())
     encabezado = [f"📊 **Tu lista de tickers — datos del {fecha_bonita(fecha)}**",
-                  "Así terminó (o va, si la bolsa está abierta) el último día de bolsa:"]
-    await responder(interaction, texto_resumen_mercado(historiales, tickers, mis_acciones, encabezado))
+                  "Así terminó (o va, si la bolsa está abierta) el último día de bolsa:",
+                  f"-# {nota_moneda(moneda)}"]
+    await responder(interaction, texto_resumen_mercado(historiales, tickers, mis_acciones, encabezado, moneda))
 
 
 @bot.tree.command(name="cartera", description="Cuánto valen tus acciones y cuánto ganas o pierdes")
 async def cartera(interaction: discord.Interaction):
     await interaction.response.defer(thinking=True)
-    tabla, mis_acciones = cartera_actual()
+    _, mis_acciones = cartera_actual()
+    historiales, moneda = await asyncio.to_thread(descargar_en_moneda, list(mis_acciones))
+    tabla, _ = await asyncio.to_thread(calcular_cartera, leer_movimientos(), moneda)
     if tabla.empty:
         await interaction.followup.send("💼 Todavía no registraste ninguna compra. Usa `/comprar` cuando hagas una "
                                         "(o para practicar con una de mentira y luego `/borrar`).")
@@ -198,12 +220,11 @@ async def cartera(interaction: discord.Interaction):
     if not mis_acciones:
         realizada = tabla["Ganancia realizada"].sum()
         await interaction.followup.send(f"💼 Ahora no tienes acciones (las vendiste todas).\n"
-                                        f"• Ganancia realizada con tus ventas: {color(realizada)} {dinero(realizada)}")
+                                        f"• Ganancia realizada con tus ventas: {color(realizada)} {dinero(realizada, moneda)}")
         return
-    historiales = await asyncio.to_thread(descargar_varios, list(mis_acciones))
     fecha = max((fecha_del_ultimo_dato(h) for h in historiales.values()), default=None)
     titulo = f"💼 **Tu cartera — datos del {fecha_bonita(fecha)}**" if fecha else "💼 **Tu cartera**"
-    await responder(interaction, texto_resumen_cartera(historiales, tabla, mis_acciones, titulo))
+    await responder(interaction, texto_resumen_cartera(historiales, tabla, mis_acciones, titulo, moneda))
 
 
 # ================= B. REGISTRAR COMPRAS Y VENTAS =================
@@ -222,7 +243,7 @@ def leer_fecha(texto):
     return fecha, None
 
 
-async def registrar_movimiento(interaction, tipo, ticker, cantidad, precio_accion, comision, fecha_texto):
+async def registrar_movimiento(interaction, tipo, ticker, cantidad, precio_accion, comision, fecha_texto, moneda):
     """Lo que hacen /comprar y /vender (casi lo mismo, por eso está junto)."""
     await interaction.response.defer(thinking=True)
     ticker = ticker.strip().upper()
@@ -235,73 +256,84 @@ async def registrar_movimiento(interaction, tipo, ticker, cantidad, precio_accio
         await interaction.followup.send(no_encontrado(ticker))
         return
 
-    antes, _ = cartera_actual()
-    error = agregar_movimiento(tipo, ticker, cantidad, precio_accion, comision, fecha)
+    moneda = moneda.value if moneda else leer_moneda()  # si no eliges, la de tus ajustes
+    antes, _ = await asyncio.to_thread(calcular_cartera, leer_movimientos(), moneda)
+    error = await asyncio.to_thread(agregar_movimiento, tipo, ticker, cantidad, precio_accion, comision, fecha, moneda)
     if error:
         await interaction.followup.send(f"❌ {error}")
         return
-    despues, _ = cartera_actual()
+    despues, _ = await asyncio.to_thread(calcular_cartera, leer_movimientos(), moneda)
     fila = despues[despues["Ticker"] == ticker].iloc[0]
 
     total = cantidad * precio_accion
     verbo = "Compra" if tipo == "Compra" else "Venta"
     lineas = [
         f"✅ **{verbo} registrada**",
-        f"• {n_acciones(cantidad)} de **{ticker}** a ${precio_accion:,.2f} = ${total:,.2f}"
-        + (f" ({'+' if tipo == 'Compra' else '−'} ${comision:,.2f} de comisión)" if comision else ""),
+        f"• {n_acciones(cantidad)} de **{ticker}** a {con_moneda(precio_accion, moneda)} = {con_moneda(total, moneda)}"
+        + (f" ({'+' if tipo == 'Compra' else '−'} {con_moneda(comision, moneda)} de comisión)" if comision else ""),
         f"• Fecha: {fecha.strftime('%d/%m/%Y')}",
     ]
     if tipo == "Venta":
         realizada_antes = antes.loc[antes["Ticker"] == ticker, "Ganancia realizada"].sum()
         ganancia = fila["Ganancia realizada"] - realizada_antes
         lineas.append(f"• Con esta venta {'ganaste' if ganancia >= 0 else 'perdiste'} "
-                      f"{color(ganancia)} **{monto(ganancia)}** (calculado con tu precio promedio)")
+                      f"{color(ganancia)} **{monto(ganancia, moneda)}** (calculado con tu precio promedio)")
     if fila["Acciones"] > 0:
         lineas.append(f"• Ahora tienes **{n_acciones(fila['Acciones'])}** de {ticker}, "
-                      f"con precio promedio ${fila['Precio promedio']:,.2f}")
+                      f"con precio promedio {con_moneda(fila['Precio promedio'], moneda)}")
     else:
         lineas.append(f"• Ya no te quedan acciones de {ticker}.")
 
     # Aviso por si hubo un error al escribir el precio (por ejemplo 66.97 en vez de 669.70)
-    precio_actual = historial["Close"].iloc[-1]
-    if abs(precio_accion - precio_actual) / precio_actual > 0.5:
-        lineas.append(f"⚠️ Ojo: pusiste ${precio_accion:,.2f}, pero hoy cotiza a ${precio_actual:,.2f}. "
+    historiales_moneda, moneda_precio = convertir_todos({ticker: historial}, moneda)
+    precio_actual = historiales_moneda[ticker]["Close"].iloc[-1]
+    if moneda_precio == moneda and abs(precio_accion - precio_actual) / precio_actual > 0.5:
+        lineas.append(f"⚠️ Ojo: pusiste {con_moneda(precio_accion, moneda)}, pero hoy cotiza a "
+                      f"{con_moneda(precio_actual, moneda)}. ¿Elegiste bien la moneda? "
                       "Si fue un error, bórralo con `/movimientos` y `/borrar`.")
     lineas.append("-# ¿Te equivocaste? Usa `/movimientos` para ver el número y `/borrar` para quitarlo.")
-    registrar_bot(f"{verbo} registrada: {cantidad:g} {ticker} a ${precio_accion:,.2f}")
+    registrar_bot(f"{verbo} registrada: {cantidad:g} {ticker} a {con_moneda(precio_accion, moneda)}")
     await interaction.followup.send("\n".join(lineas))
 
 
 @bot.tree.command(name="comprar", description="Registrar una compra de acciones")
 @app_commands.describe(ticker="El código, por ejemplo VOO",
                        cantidad="Cuántas acciones (puede llevar decimales, como 0.5)",
-                       precio="Precio por acción en dólares",
-                       comision="Lo que te cobró el bróker, en dólares (si no hubo, déjalo vacío)",
-                       fecha="DD/MM/AAAA. Si lo dejas vacío, se usa hoy")
+                       precio="Precio por acción, en la moneda en que pagaste",
+                       comision="Lo que te cobró el bróker, en esa misma moneda (si no hubo, déjalo vacío)",
+                       fecha="DD/MM/AAAA. Si lo dejas vacío, se usa hoy",
+                       moneda="¿Pagaste en pesos o en dólares? Si lo dejas vacío, se usa la de /moneda")
 @app_commands.autocomplete(ticker=sugerir_tickers)
+@app_commands.choices(moneda=[app_commands.Choice(name="Pesos mexicanos (MXN)", value="MXN"),
+                             app_commands.Choice(name="Dólares (USD)", value="USD")])
 async def comprar(interaction: discord.Interaction, ticker: str, cantidad: float, precio: float,
-                  comision: float = 0.0, fecha: Optional[str] = None):
-    await registrar_movimiento(interaction, "Compra", ticker, cantidad, precio, comision, fecha)
+                  comision: float = 0.0, fecha: Optional[str] = None,
+                  moneda: Optional[app_commands.Choice[str]] = None):
+    await registrar_movimiento(interaction, "Compra", ticker, cantidad, precio, comision, fecha, moneda)
 
 
 @bot.tree.command(name="vender", description="Registrar una venta de acciones")
 @app_commands.describe(ticker="El código, por ejemplo VOO",
                        cantidad="Cuántas acciones vendiste",
-                       precio="Precio por acción que te pagaron, en dólares",
-                       comision="Lo que te cobró el bróker, en dólares (si no hubo, déjalo vacío)",
-                       fecha="DD/MM/AAAA. Si lo dejas vacío, se usa hoy")
+                       precio="Precio por acción que te pagaron, en la moneda en que te pagaron",
+                       comision="Lo que te cobró el bróker, en esa misma moneda (si no hubo, déjalo vacío)",
+                       fecha="DD/MM/AAAA. Si lo dejas vacío, se usa hoy",
+                       moneda="¿Te pagaron en pesos o en dólares? Si lo dejas vacío, se usa la de /moneda")
 @app_commands.autocomplete(ticker=sugerir_tickers)
+@app_commands.choices(moneda=[app_commands.Choice(name="Pesos mexicanos (MXN)", value="MXN"),
+                             app_commands.Choice(name="Dólares (USD)", value="USD")])
 async def vender(interaction: discord.Interaction, ticker: str, cantidad: float, precio: float,
-                 comision: float = 0.0, fecha: Optional[str] = None):
-    await registrar_movimiento(interaction, "Venta", ticker, cantidad, precio, comision, fecha)
+                 comision: float = 0.0, fecha: Optional[str] = None,
+                 moneda: Optional[app_commands.Choice[str]] = None):
+    await registrar_movimiento(interaction, "Venta", ticker, cantidad, precio, comision, fecha, moneda)
 
 
 def describir_movimiento(numero, fila):
     emoji = "🟢" if fila["Tipo"] == "Compra" else "🔴"
     texto = (f"`#{numero}` {emoji} {fila['Tipo']} · **{fila['Ticker']}** · {fila['Cantidad']:g} × "
-             f"${fila['Precio']:,.2f} · {fecha_corta(fila['Fecha'])}")
+             f"{con_moneda(fila['Precio'], fila['Moneda'])} · {fecha_corta(fila['Fecha'])}")
     if fila["Comisión"]:
-        texto += f" · comisión ${fila['Comisión']:,.2f}"
+        texto += f" · comisión {con_moneda(fila['Comisión'], fila['Moneda'])}"
     return texto
 
 
@@ -381,7 +413,7 @@ COLORES_GRAFICA = {"Precio": "#4c9be8", "Media 50 días": "#d98a1a", "Media 200 
 FONDO, TEXTO, TEXTO_SUAVE, CUADRICULA = "#1e1f22", "#dbdee1", "#949ba4", "#35373c"
 
 
-def dibujar_grafica(ticker, historial):
+def dibujar_grafica(ticker, historial, moneda):
     """Dibuja precio + medias de 50 y 200 días del último año. Devuelve la imagen PNG en memoria."""
     cierres = historial["Close"]
     lineas = {
@@ -414,7 +446,7 @@ def dibujar_grafica(ticker, historial):
                      textcoords="data", xycoords="data", va="center", fontsize=9, color=TEXTO,
                      annotation_clip=False)
 
-    eje.set_title(f"{ticker} — último año", color=TEXTO, fontsize=14, loc="left", pad=30)
+    eje.set_title(f"{ticker} — último año, en {MONEDAS[moneda]} ({moneda})", color=TEXTO, fontsize=14, loc="left", pad=30)
     eje.grid(axis="y", color=CUADRICULA, linewidth=0.8)
     for borde in eje.spines.values():
         borde.set_visible(False)
@@ -442,13 +474,14 @@ def dibujar_grafica(ticker, historial):
 async def grafica(interaction: discord.Interaction, ticker: str):
     await interaction.response.defer(thinking=True)
     ticker = ticker.strip().upper()
-    historial = await asyncio.to_thread(descargar, ticker)
-    if historial is None:
+    historiales, moneda = await asyncio.to_thread(descargar_en_moneda, [ticker])
+    if ticker not in historiales:
         await interaction.followup.send(no_encontrado(ticker))
         return
-    imagen = await asyncio.to_thread(dibujar_grafica, ticker, historial)
-    texto = [f"📈 **{ticker}** — ${historial['Close'].iloc[-1]:,.2f}"]
-    tendencia = frase_tendencia(historial)
+    historial = historiales[ticker]
+    imagen = await asyncio.to_thread(dibujar_grafica, ticker, historial, moneda)
+    texto = [f"📈 **{ticker}** — {con_moneda(historial['Close'].iloc[-1], moneda)}"]
+    tendencia = frase_tendencia(historial, moneda)
     if tendencia:
         texto.append(tendencia + ".")
     texto.append("-# 🔵 Precio · 🟠 Media de 50 días (últimos meses) · 🔴 Media de 200 días (último año). "
@@ -479,13 +512,14 @@ async def agregar(interaction: discord.Interaction, ticker: str):
     if ticker in leer_tickers():
         await interaction.followup.send(f"**{ticker}** ya está en tu lista.")
         return
-    historial = await asyncio.to_thread(descargar, ticker)  # comprobar que existe
-    if historial is None:
+    historiales, moneda = await asyncio.to_thread(descargar_en_moneda, [ticker])  # comprobar que existe
+    if ticker not in historiales:
         await interaction.followup.send(no_encontrado(ticker))
         return
+    historial = historiales[ticker]
     agregar_ticker(ticker)
     registrar_bot(f"Ticker añadido: {ticker}")
-    await interaction.followup.send(f"✅ Añadí **{ticker}** (${historial['Close'].iloc[-1]:,.2f}) a tu lista. "
+    await interaction.followup.send(f"✅ Añadí **{ticker}** ({con_moneda(historial['Close'].iloc[-1], moneda)}) a tu lista. "
                                     "Saldrá en la página, en `/resumen` y en el resumen diario.")
 
 
@@ -502,6 +536,29 @@ async def quitar(interaction: discord.Interaction, ticker: str):
     extra = (f"\n-# Como tienes acciones de {ticker}, los avisos lo seguirán vigilando igual."
              if ticker in mis_acciones else "")
     await interaction.response.send_message(f"🗑️ Quité **{ticker}** de tu lista.{extra}")
+
+
+# ================= MONEDA =================
+
+@bot.tree.command(name="moneda", description="Ver todo en pesos mexicanos o en dólares")
+@app_commands.describe(moneda="¿En qué moneda quieres ver los precios? Si lo dejas vacío, te digo la actual")
+@app_commands.choices(moneda=[app_commands.Choice(name="Pesos mexicanos (MXN)", value="MXN"),
+                             app_commands.Choice(name="Dólares (USD)", value="USD")])
+async def cambiar_moneda(interaction: discord.Interaction, moneda: Optional[app_commands.Choice[str]] = None):
+    try:
+        cambio = f"\n-# Tipo de cambio de hoy: 1 USD = ${tipo_de_cambio_hoy():,.2f} MXN."
+    except Exception:
+        cambio = ""
+    if moneda is None:
+        actual = leer_moneda()
+        await interaction.response.send_message(f"💱 Ahora mismo ves todo en **{MONEDAS[actual]} ({actual})**. "
+                                                f"Para cambiarlo, usa `/moneda` y elige otra.{cambio}")
+        return
+    guardar_moneda(moneda.value)
+    registrar_bot(f"Moneda cambiada a {moneda.value}")
+    await interaction.response.send_message(
+        f"💱 Listo: desde ahora verás todo en **{MONEDAS[moneda.value]} ({moneda.value})**: el bot, la página "
+        f"y los avisos.{cambio}")
 
 
 # ================= INFORMACIÓN =================
@@ -532,6 +589,7 @@ async def ayuda(interaction: discord.Interaction):
         "`/borrar` — quitar un movimiento (pide confirmación)"))
     tarjeta.add_field(name="📈 Gráficas", inline=False, value="`/grafica` — precio y medias móviles del último año")
     tarjeta.add_field(name="📋 Tu lista", inline=False, value="`/lista` · `/agregar` · `/quitar`")
+    tarjeta.add_field(name="💱 Moneda", inline=False, value="`/moneda` — ver todo en pesos (MXN) o en dólares (USD)")
     tarjeta.add_field(name="📚 Aprender", inline=False, value=(
         "`/aprender` — qué es cada cosa: acciones, ETFs, medias móviles, ganancias, riesgos...\n"
         "Empieza por **📌 Lo básico antes de invertir**."))

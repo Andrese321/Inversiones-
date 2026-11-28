@@ -11,8 +11,9 @@ from zoneinfo import ZoneInfo
 import requests
 import yfinance as yf
 
-from comun import (calcular_cartera, calcular_datos, cambio_porcentual, leer_archivo, leer_movimientos,
-                   leer_tickers, n_acciones)
+from comun import (calcular_cartera, calcular_datos, cambio_porcentual, con_moneda, convertir_historial,
+                   dinero, leer_archivo, leer_moneda, leer_movimientos, leer_tickers, monto, n_acciones,
+                   tipo_de_cambio_hoy)
 
 # ---------- Ajustes (puedes cambiar estos números) ----------
 
@@ -85,18 +86,6 @@ def mandar_a_discord(archivo_webhook, texto):
         time.sleep(1)  # no mandar muchos mensajes seguidos
 
 
-def monto(cantidad):
-    """Escribe una cantidad sin signo, por ejemplo $12.50. Se usa cuando la frase ya dice
-    si es ganancia o pérdida ("perdiste $3.00", y no "perdiste -$3.00")."""
-    return f"${abs(cantidad):,.2f}"
-
-
-def dinero(cantidad):
-    """Escribe una cantidad con signo, por ejemplo +$12.50 o -$3.00."""
-    signo = "+" if cantidad >= 0 else "-"
-    return f"{signo}${abs(cantidad):,.2f}"
-
-
 # ---------- Memoria de avisos ya enviados ----------
 
 def leer_memoria():
@@ -155,16 +144,16 @@ def color(valor):
     return "⚪"
 
 
-def frase_maximo(datos):
+def frase_maximo(datos, moneda):
     """Explica qué tan lejos está el precio de su máximo del último año."""
     distancia = datos["Dist. al máx. %"]
     maximo = datos["Máx. 52 sem."]
     if distancia > -1:
-        return f"Está prácticamente en su precio más alto del año (${maximo:,.2f})"
-    return f"Está {abs(distancia):.2f} % por debajo de su precio más alto del año (${maximo:,.2f})"
+        return f"Está prácticamente en su precio más alto del año ({con_moneda(maximo, moneda)})"
+    return f"Está {abs(distancia):.2f} % por debajo de su precio más alto del año ({con_moneda(maximo, moneda)})"
 
 
-def frase_tendencia(historial):
+def frase_tendencia(historial, moneda):
     """Explica cómo se ha movido el precio en los últimos meses, comparándolo con su media de 200 días.
     Ojo: describe el pasado, no predice el futuro."""
     cierres = historial["Close"]
@@ -173,18 +162,41 @@ def frase_tendencia(historial):
         return None
     distancia = cambio_porcentual(cierres.iloc[-1], media_200)
     if abs(distancia) < 1:  # a menos de 1 % de la media: no hay una dirección clara
-        return (f"Está muy cerca de su media de 200 días (${media_200:,.2f}): "
+        return (f"Está muy cerca de su media de 200 días ({con_moneda(media_200, moneda)}): "
                 "en los últimos meses no ha tenido una dirección clara")
     if distancia > 0:
-        return (f"Está {distancia:.1f} % por encima de su media de 200 días (${media_200:,.2f}): "
+        return (f"Está {distancia:.1f} % por encima de su media de 200 días ({con_moneda(media_200, moneda)}): "
                 "en los últimos meses ha venido subiendo")
-    return (f"Está {abs(distancia):.1f} % por debajo de su media de 200 días (${media_200:,.2f}): "
+    return (f"Está {abs(distancia):.1f} % por debajo de su media de 200 días ({con_moneda(media_200, moneda)}): "
             "en los últimos meses ha venido bajando")
+
+
+def nota_moneda(moneda):
+    """Una línea que explica en qué moneda están los números."""
+    if moneda == "USD":
+        return "Precios en dólares (USD)."
+    try:
+        return (f"Precios en pesos (MXN), convertidos con el tipo de cambio de cada día. "
+                f"Hoy 1 USD = ${tipo_de_cambio_hoy():,.2f} MXN.")
+    except Exception:
+        return "Precios en pesos (MXN), convertidos con el tipo de cambio de cada día."
+
+
+def convertir_todos(historiales, moneda):
+    """Convierte todos los historiales a la moneda elegida. Si no se puede conseguir el tipo
+    de cambio, se queda en dólares (y lo avisa). Devuelve (historiales, moneda usada)."""
+    if moneda == "USD":
+        return historiales, "USD"
+    try:
+        return {t: convertir_historial(h, moneda) for t, h in historiales.items()}, moneda
+    except Exception as error:
+        registrar(f"No pude conseguir el tipo de cambio ({error}): esta vez muestro en dólares.")
+        return historiales, "USD"
 
 
 # ---------- Avisos al momento ----------
 
-def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
+def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy, moneda):
     """Manda los avisos de ±2 % / ±4 % que toquen. Devuelve cuántos mandó."""
     enviados = 0
     for ticker, historial in historiales.items():
@@ -219,17 +231,18 @@ def avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy):
             f"{color(cambio)} **{ticker} {direccion} {cambio:+.2f} % hoy**",
             f"{ticker} {'ha subido' if cambio > 0 else 'ha bajado'} más de un {nivel} % desde el cierre anterior. "
             f"{explicacion}",
-            f"• Precio ahora: **${precio:,.2f}**",
-            f"• Cierre anterior: ${cierre_anterior:,.2f} ({dinero(diferencia)} por acción)",
-            f"• {frase_maximo(datos)}",
+            f"• Precio ahora: **{con_moneda(precio, moneda)}**",
+            f"• Cierre anterior: {con_moneda(cierre_anterior, moneda)} ({dinero(diferencia, moneda)} por acción)",
+            f"• {frase_maximo(datos, moneda)}",
         ]
         if ticker in mis_acciones:
             acciones = mis_acciones[ticker]
             lineas.append(f"• **Tu posición:** tienes {n_acciones(acciones)}. Hoy "
-                          f"{'ganan' if diferencia >= 0 else 'pierden'} {monto(acciones * diferencia)} "
-                          f"y ahora valen ${acciones * precio:,.2f}")
+                          f"{'ganan' if diferencia >= 0 else 'pierden'} {monto(acciones * diferencia, moneda)} "
+                          f"y ahora valen {con_moneda(acciones * precio, moneda)}")
         lineas.append(f"-# Aviso una vez al pasar el {NIVELES_DE_AVISO[0]} % y otra si llega al "
-                      f"{NIVELES_DE_AVISO[-1]} %. Los precios pueden tener unos minutos de retraso.")
+                      f"{NIVELES_DE_AVISO[-1]} %. Los precios pueden tener unos minutos de retraso."
+                      + (" En pesos, el % incluye lo que se movió el tipo de cambio." if moneda == "MXN" else ""))
 
         canal = WEBHOOK_MIS_ACCIONES if ticker in mis_acciones else WEBHOOK_ACCIONES
         mandar_a_discord(canal, "\n".join(lineas))
@@ -294,19 +307,19 @@ def toca_resumen(memoria, ahora):
     return memoria["ultimo_resumen"] != ahora.date().isoformat()
 
 
-def lineas_de_ticker(ticker, historial):
+def lineas_de_ticker(ticker, historial, moneda):
     """Las líneas que describen un ticker (se usan en el resumen y en el comando /precio)."""
     d = calcular_datos(ticker, historial)
     diferencia = d["Precio"] - historial["Close"].iloc[-2]
     lineas = [
-        f"**{ticker}** — ${d['Precio']:,.2f}",
+        f"**{ticker}** — {con_moneda(d['Precio'], moneda)}",
         f"• Último día: {color(d['Día %'])} {'subió' if d['Día %'] >= 0 else 'bajó'} {abs(d['Día %']):.2f} % "
-        f"({dinero(diferencia)} por acción)",
+        f"({dinero(diferencia, moneda)} por acción)",
         f"• Última semana: {color(d['Semana %'])} {d['Semana %']:+.2f} % · "
         f"Último año: {color(d['Año %'])} {d['Año %']:+.2f} %",
-        f"• {frase_maximo(d)}",
+        f"• {frase_maximo(d, moneda)}",
     ]
-    tendencia = frase_tendencia(historial)
+    tendencia = frase_tendencia(historial, moneda)
     if tendencia:
         lineas.append(f"• {tendencia}")
     return lineas
@@ -320,7 +333,7 @@ def mis_acciones_de(cartera):
     return dict(zip(con_acciones["Ticker"], con_acciones["Acciones"]))
 
 
-def texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado):
+def texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado, moneda):
     """El resumen de tu lista de tickers. 'encabezado' son las primeras líneas (título)."""
     lineas = list(encabezado)
     senales_mercado = []
@@ -332,7 +345,7 @@ def texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado):
         historial = historiales[ticker]
         cuantos += 1
         cuantos_suben += calcular_datos(ticker, historial)["Día %"] > 0
-        lineas += [""] + lineas_de_ticker(ticker, historial)
+        lineas += [""] + lineas_de_ticker(ticker, historial, moneda)
         if ticker not in mis_acciones:  # las señales de lo tuyo van en el resumen de tu cartera
             senales_mercado += [f"• **{ticker}** {s}" for s in buscar_senales(historial)]
     if cuantos:
@@ -341,7 +354,7 @@ def texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado):
     return "\n".join(lineas)
 
 
-def texto_resumen_cartera(historiales, cartera, mis_acciones, titulo):
+def texto_resumen_cartera(historiales, cartera, mis_acciones, titulo, moneda):
     """El resumen de tu cartera. Devuelve None si no tienes acciones."""
     if not mis_acciones:
         return None
@@ -365,39 +378,41 @@ def texto_resumen_cartera(historiales, cartera, mis_acciones, titulo):
         detalle += [
             "",
             f"**{ticker}** — {n_acciones(acciones)}",
-            f"• Precio: ${precio:,.2f} · Tu precio promedio: ${precio_promedio:,.2f}",
-            f"• Valen ${valor:,.2f} · Último día: {color(cambio_hoy)} {dinero(cambio_hoy)}",
+            f"• Precio: {con_moneda(precio, moneda)} · Tu precio promedio: {con_moneda(precio_promedio, moneda)}",
+            f"• Valen {con_moneda(valor, moneda)} · Último día: {color(cambio_hoy)} {dinero(cambio_hoy, moneda)}",
             f"• Si las vendieras ahora: {color(en_papel)} {'ganarías' if en_papel >= 0 else 'perderías'} "
-            f"{monto(en_papel)} ({cambio_porcentual(valor, invertido):+.2f} %)",
+            f"{monto(en_papel, moneda)} ({cambio_porcentual(valor, invertido):+.2f} %)",
         ]
         senales_mias += [f"• **{ticker}** {s}" for s in buscar_senales(historiales[ticker])]
 
     total_en_papel = total_valor - total_invertido
     valor_ayer = total_valor - total_hoy
     realizada = cartera["Ganancia realizada"].sum()
-    lineas = [titulo, ""]
-    lineas.append(f"• Tus acciones valen **${total_valor:,.2f}** (te costaron ${total_invertido:,.2f})")
+    lineas = [titulo, f"-# {nota_moneda(moneda)}", ""]
+    lineas.append(f"• Tus acciones valen **{con_moneda(total_valor, moneda)}** (te costaron {con_moneda(total_invertido, moneda)})")
     if valor_ayer:
         lineas.append(f"• Último día de bolsa: {color(total_hoy)} {'ganaste' if total_hoy >= 0 else 'perdiste'} "
-                      f"{monto(total_hoy)} ({cambio_porcentual(total_valor, valor_ayer):+.2f} %)")
+                      f"{monto(total_hoy, moneda)} ({cambio_porcentual(total_valor, valor_ayer):+.2f} %)")
     if total_invertido:
         lineas.append(f"• Si vendieras todo ahora: {color(total_en_papel)} "
-                      f"{'ganarías' if total_en_papel >= 0 else 'perderías'} {monto(total_en_papel)} "
+                      f"{'ganarías' if total_en_papel >= 0 else 'perderías'} {monto(total_en_papel, moneda)} "
                       f"({cambio_porcentual(total_valor, total_invertido):+.2f} %)")
         lineas.append("-# Sin contar comisiones ni impuestos de esa venta.")
     if realizada:
-        lineas.append(f"• Ya ganado con tus ventas: {color(realizada)} {dinero(realizada)}")
+        lineas.append(f"• Ya ganado con tus ventas: {color(realizada)} {dinero(realizada, moneda)}")
     lineas += detalle + bloque_de_senales(senales_mias)
     return "\n".join(lineas)
 
 
-def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy):
+def mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy, moneda):
     """El resumen diario de las 2:30: uno al canal de acciones y otro al de tus acciones."""
     encabezado = [f"📊 **Resumen del mercado — {fecha_bonita(hoy)}**",
-                  "La bolsa de EE. UU. ya cerró. Así terminó el día para tu lista de tickers:"]
-    mandar_a_discord(WEBHOOK_ACCIONES, texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado))
+                  "La bolsa de EE. UU. ya cerró. Así terminó el día para tu lista de tickers:",
+                  f"-# {nota_moneda(moneda)}"]
+    mandar_a_discord(WEBHOOK_ACCIONES, texto_resumen_mercado(historiales, tickers_lista, mis_acciones, encabezado,
+                                                           moneda))
     texto_cartera = texto_resumen_cartera(historiales, cartera, mis_acciones,
-                                          f"💼 **Tu cartera — {fecha_bonita(hoy)}**")
+                                          f"💼 **Tu cartera — {fecha_bonita(hoy)}**", moneda)
     if texto_cartera:
         mandar_a_discord(WEBHOOK_MIS_ACCIONES, texto_cartera)
 
@@ -412,7 +427,8 @@ def revisar_una_vez(ahora=None):
 
     # Qué tickers mirar: los de tickers.txt + los que tienes (aunque no estén en la lista).
     tickers_lista = leer_tickers()
-    cartera, _ = calcular_cartera(leer_movimientos())
+    moneda = leer_moneda()
+    cartera, _ = calcular_cartera(leer_movimientos())  # en dólares; abajo se recalcula en la moneda elegida
     mis_acciones = mis_acciones_de(cartera)
     todos = list(dict.fromkeys(tickers_lista + list(mis_acciones)))  # sin repetidos
 
@@ -422,10 +438,13 @@ def revisar_una_vez(ahora=None):
         if historial is not None:
             historiales[ticker] = historial
 
-    nuevos = avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy)
-
-    # Una sola línea en el registro por cada revisión.
+    # Una sola línea en el registro por cada revisión (con los precios en dólares, tal como llegan).
     precios = " · ".join(f"{t} ${h['Close'].iloc[-1]:,.2f}" for t, h in historiales.items())
+
+    historiales, moneda = convertir_todos(historiales, moneda)
+    if mis_acciones:
+        cartera, _ = calcular_cartera(leer_movimientos(), moneda)
+    nuevos = avisar_movimientos_fuertes(historiales, mis_acciones, memoria, hoy, moneda)
     fechas = sorted({fecha_del_ultimo_dato(h).strftime("%d/%m") for h in historiales.values()})
     registrar(f"Revisión: {precios} (datos del {', '.join(fechas)}). "
               + (f"Avisos nuevos: {nuevos}." if nuevos else "Sin avisos."))
@@ -433,7 +452,7 @@ def revisar_una_vez(ahora=None):
     if toca_resumen(memoria, ahora):
         hubo_bolsa_hoy = any(fecha_del_ultimo_dato(h) == hoy for h in historiales.values())
         if hubo_bolsa_hoy:
-            mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy)
+            mandar_resumenes(historiales, tickers_lista, cartera, mis_acciones, hoy, moneda)
             registrar("Resumen diario enviado.")
             memoria["ultimo_resumen"] = hoy.isoformat()
         elif ahora.hour >= HORA_LIMITE_DEL_RESUMEN:
